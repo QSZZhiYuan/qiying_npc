@@ -7,7 +7,10 @@ enum NpcPreset {
     VEIL("帷幕法师", "mage_veil"),
     SWORD("金发女剑士", "swordswoman"),
     OTTO("机械师 · 奥托", "mechanic_otto"),
-    MARCO("厨师 · 马可", "chef_marco"),
+    // Keep Marco's original resource paths for worlds saved before the role correction.
+    MARCO("机械师 · 马可", "chef_marco"),
+    DOCTOR("医生", "doctor"),
+    CHEF("厨师", "chef"),
     ELDER("长耳精灵 · 长老", "grove_elder"),
     HERBALIST("长耳精灵 · 药师", "grove_herbalist"),
     RANGER("长耳精灵 · 游侠", "grove_ranger"),

@@ -17,7 +17,8 @@ public final class NpcConfig {
     public String vanilla = "minecraft:zombie", geometry = "", animation = "", texture = "";
     public boolean boss = false, hideName, hideTitle;
     public double nameOffset;
-    public boolean rotate = true, facePlayer = true, returnHome;
+    public boolean rotate = true, facePlayer = true, returnHome, leashImmune = true;
+    public int idleSeconds = 0;
     public double yaw;
     public String protection = "NORMAL";
     public NpcRoute route = new NpcRoute();
@@ -103,34 +104,67 @@ public final class NpcConfig {
             else when=MASKS[mask()];
         }
     }
+    public enum Comparison {
+        AT_LEAST("≥"), AT_MOST("≤"), EQUAL("="), ABOVE(">"), BELOW("<"), DIFFERENT("≠");
+        final String symbol;
+        Comparison(String symbol) { this.symbol=symbol; }
+        boolean matches(int score,int value) {
+            return switch(this) {
+                case AT_LEAST -> score>=value;
+                case AT_MOST -> score<=value;
+                case EQUAL -> score==value;
+                case ABOVE -> score>value;
+                case BELOW -> score<value;
+                case DIFFERENT -> score!=value;
+            };
+        }
+    }
+    public static final class FavorGate {
+        public Comparison comparison=Comparison.AT_LEAST;
+        public int value=1;
+        boolean valid() { return comparison!=null && value>=-100_000 && value<=100_000; }
+        boolean matches(int score) { return valid() && comparison.matches(score,value); }
+    }
     public static class Line extends Gate {
         public String sound = "";
         // Null on ordinary lines to keep large old dialogue files within the packet limit.
         public List<Gate> more;
+        public FavorGate personalFavor, factionFavor;
+        // Keep the saved field name. The same AND/OR switch now combines all conditions.
         public Boolean anyQuest;
-        int conditionCount() { return when.equals("ANY")?0:1+(more==null?0:more.size()); }
+        int questCount() { return when.equals("ANY")?0:1+(more==null?0:more.size()); }
+        int conditionCount() { return questCount()+(personalFavor==null?0:1)+(factionFavor==null?0:1); }
+        void syncConditions() {
+            int count=conditionCount();
+            if(count<2) anyQuest=null;
+            if(count==0 && this instanceof Node n) n.intro=false;
+        }
+        void clearConditions() {
+            gate="";when="ANY";more=null;personalFavor=null;factionFavor=null;
+            syncConditions();
+        }
         Gate condition(int i) { return i==0?this:more.get(i-1); }
         void addGate(String id) {
             Gate g=this;
-            if(conditionCount()!=0) {
+            if(questCount()!=0) {
                 if(more==null) more=new ArrayList<>();
                 g=new Gate(); more.add(g);
             }
             g.gate=id; g.when="NONE";
         }
         void removeGate(int i) {
-            if(i==0 && conditionCount()==1) {
+            if(i==0 && questCount()==1) {
                 gate="";when="ANY";
-                if(this instanceof Node n) n.intro=false;
             } else if(i==0) {
                 var other=more.removeFirst(); gate=other.gate;when=other.when;
             } else more.remove(i-1);
             if(more!=null && more.isEmpty()) more=null;
-            if(more==null) anyQuest=null;
+            syncConditions();
         }
         boolean validGates(java.util.Set<String> ids) {
+            if(personalFavor!=null && !personalFavor.valid() || factionFavor!=null && !factionFavor.valid()) return false;
             var seen=new java.util.HashSet<String>();
-            for(int i=0;i<conditionCount();i++) {
+            for(int i=0;i<questCount();i++) {
                 Gate g=condition(i);
                 if(!ids.contains(g.gate) || g.mask()==0 || !seen.add(g.gate)) return false;
             }
@@ -140,7 +174,7 @@ public final class NpcConfig {
             sound=id(sound); cleanGate();
             more=when.equals("ANY")?null:list(more,23,Gate::cleanGate);
             if(more!=null && more.isEmpty()) more=null;
-            if(more==null) anyQuest=null;
+            syncConditions();
         }
     }
     public static final class Node extends Line {
@@ -177,40 +211,63 @@ public final class NpcConfig {
     public static final class Goal {
         public String type = "KILL", target = "minecraft:zombie";
         public int count = 1, radius = 5;
+        public String held = "", button = "RIGHT";
+        public double seconds;
         public Point point;
         public Goal() {}
         Goal(String type, String target, int count) { this.type=type; this.target=target; this.count=count; }
+        boolean block() { return type.equals("CLICK") || type.equals("PLACE") || type.equals("BREAK"); }
+        int ticks() { return (int)Math.ceil(seconds*20); }
         void clean() {
-            type = oneOf(type,"INVALID","ITEM","KILL","POSITION","STRUCTURE","BIOME","TALK");
-            count = limit(count,1,type.equals("KILL") || type.equals("ITEM") ? 9999 : 1);
+            type = oneOf(type,"INVALID","ITEM","KILL","POSITION","STRUCTURE","BIOME","TALK",
+                "CRAFT","ADVANCEMENT","QUEST","PLACE","BREAK","CLICK");
+            count = limit(count,1,switch(type) {case "KILL","ITEM","CRAFT","CLICK","PLACE","BREAK" -> 9999; default -> 1;});
             radius = limit(radius,1,512);
             target = text(target,220).trim();
-            if (type.equals("POSITION")) {
-                target="";
-                if (point!=null) point.clean();
-            } else {
-                point=null;
-                if (!type.equals("TALK")) target=target.startsWith("#") ? "#"+id(target.substring(1)) : id(target);
+            if(!block() && !type.equals("POSITION")) point=null;
+            if(point!=null) {
+                point.clean();
+                if(block()) { point.x=Math.floor(point.x); point.y=Math.floor(point.y); point.z=Math.floor(point.z); }
+            }
+            button=oneOf(button,"RIGHT","LEFT");
+            seconds=type.equals("CLICK")?bound(seconds,0,0,3600):0;
+            held=type.equals("CLICK") && held!=null && !held.isBlank()?java.util.Objects.toString(ResourceLocation.tryParse(held.trim()),"invalid item"):"";
+            switch(type) {
+                case "POSITION" -> target="";
+                case "TALK" -> {}
+                case "QUEST" -> target=NpcConfig.key(target);
+                default -> target=target.startsWith("#") ? "#"+id(target.substring(1)) : id(target);
             }
         }
         String key() {
-            return type+":"+(point==null ? target : point.dimension+":"+point.x+":"+point.y+":"+point.z+":"+radius);
+            String base=type+":"+(point==null ? target : point.dimension+":"+point.x+":"+point.y+":"+point.z);
+            if(block()) return base+":"+target+(type.equals("CLICK")?":"+button+":"+held+":"+ticks():"");
+            return point==null?base:base+":"+radius;
         }
     }
     public static final class Quest {
         public List<Goal> goals = new ArrayList<>();
         public String id = "quest", title = "旅途委托", description = "", item = "";
+        // Never rename this key. Imported quests retain their original profile:id player data.
+        public String progressKey="global:"+java.util.UUID.randomUUID();
+        public String recipient="", option="";
         public boolean npcOnly;
+        boolean canSubmit(String npc,String choice) {
+            return (recipient.isEmpty() || recipient.equals(npc)) && (option.isEmpty() || option.equals(choice));
+        }
         public int count = 1;
         public Reward reward = new Reward();
         void clean() { id = key(id); title = text(title, 64); description = text(description, 320);
+            recipient=text(recipient,36); option=key(option);
+            if(!recipient.isEmpty()) npcOnly=true;
             if (goals == null) goals=new ArrayList<>();
             if (item!=null && !item.isBlank()) goals.addFirst(new Goal("ITEM",item,limit(count,1,64)));
             item=""; goals=list(goals,12,Goal::clean);
             if (reward == null) reward = new Reward(); reward.clean(); }
     }
-    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, String walk, String name, String title, double offset) {}
-    public Visual visual() { return new Visual(appearance, vanilla, geometry, animation, texture, idle, walk, hideName ? "" : name, hideTitle ? "" : title, nameOffset); }
+    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String name, String title, double offset) {}
+    public Visual visual() { return visual(idle); }
+    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, hideName ? "" : name, hideTitle ? "" : title, nameOffset); }
     static List<String> sequence(String group) {
         return java.util.Arrays.stream(text(group,1290).split("[,，]")) .map(String::trim).filter(s -> !s.isEmpty()).limit(8).map(s -> text(s,160)).toList();
     }
@@ -221,13 +278,14 @@ public final class NpcConfig {
         yaw = Double.isFinite(yaw) ? net.minecraft.util.Mth.wrapDegrees(yaw) : 0;
         nameOffset = bound(nameOffset,0,-16,64);
         finale = String.join(",",sequence(finale));
-        name = text(name, 64); if (name.isBlank()) name = "NPC"; title = text(title, 60);
+        name = text(name, 64); if (NpcText.plain(name).isBlank()) name = "NPC"; title = text(title, 60);
+        if(NpcText.plain(title).isBlank()) title="";
         appearance = oneOf(appearance, "steve", "vanilla", "geo");
         vanilla = id(vanilla); geometry = id(geometry); animation = id(animation); texture = id(texture);
         color = oneOf(color, "PURPLE", "PINK", "BLUE", "RED", "GREEN", "YELLOW", "WHITE");
         creature = oneOf(creature, "NORMAL", "UNDEAD", "ARTHROPOD", "AQUATIC", "ILLAGER");
         movement = oneOf(movement, "GROUND", "FLY", "BOTH");
-        idle = text(idle, 160).trim(); walk = text(walk, 160).trim();
+        idle = String.join(",",sequence(idle)); idleSeconds=limit(idleSeconds,0,3600); walk = text(walk, 160).trim();
         health = bound(health, 20, 1, 1024); damage = bound(damage, 3, 0, 100);
         speed = bound(speed, .25, .01, 1); range = bound(range, 2.4, 1, 12); attacks = bound(attacks, 1, .1, 10);
         cooldown = limit(cooldown, 1, 86400); deathXp = limit(deathXp, 0, 5000); lootRolls = limit(lootRolls, 0, 16);

@@ -20,6 +20,7 @@ import java.util.*;
 
 final class NpcWorld extends SavedData {
     private static final SavedData.Factory<NpcWorld> FACTORY = new SavedData.Factory<>(NpcWorld::new, NpcWorld::load);
+    final QuestCatalog tasks=new QuestCatalog();
     final RouteActors actors=new RouteActors();
     private final Map<UUID, Entry> profiles = new LinkedHashMap<>();
     private final Map<String, Faction> factions = new HashMap<>();
@@ -33,11 +34,17 @@ final class NpcWorld extends SavedData {
     static NpcWorld of(MinecraftServer server) { return server.overworld().getDataStorage().computeIfAbsent(FACTORY, "qiying_npcs"); }
     static NpcWorld load(CompoundTag root, HolderLookup.Provider access) {
         var world = new NpcWorld();
+        world.tasks.load(root);
         var profiles = root.getCompound("Profiles");
-        for (String id : profiles.getAllKeys()) {
+        for (String id : new TreeSet<>(profiles.getAllKeys())) {
             var t = profiles.getCompound(id); var c = NpcConfig.parse(t.getString("Config"));
             if(c!=null && c.route.personal() && t.contains("RouteOrigin")) world.actors.origins.put(UUID.fromString(id),BlockPos.of(t.getLong("RouteOrigin")));
-            if (c != null) world.profiles.put(UUID.fromString(id), new Entry(c, t.getInt("Rev"), t.hasUUID("Unique") ? t.getUUID("Unique") : null));
+            if(c!=null) {
+                var profile=UUID.fromString(id);
+                boolean migrated=world.tasks.migrate(profile,c);
+                world.profiles.put(profile,new Entry(c,t.getInt("Rev")+(migrated?1:0),t.hasUUID("Unique")?t.getUUID("Unique"):null));
+                if(migrated) world.setDirty();
+            }
         }
         var factions = root.getCompound("Factions");
         for (String id : factions.getAllKeys()) { var t = factions.getCompound(id); world.factions.put(id, new Faction(t.getString("Enemies"), t.getBoolean("Players"))); }
@@ -49,6 +56,7 @@ final class NpcWorld extends SavedData {
         return world;
     }
     @Override public CompoundTag save(CompoundTag root, HolderLookup.Provider access) {
+        tasks.save(root);
         var profileTag = new CompoundTag();
         profiles.forEach((id, e) -> {
             var t = new CompoundTag(); t.putString("Config", NpcConfig.JSON.toJson(e.config)); t.putInt("Rev", e.revision);
@@ -75,13 +83,53 @@ final class NpcWorld extends SavedData {
         if (f != null) { c.enemies = f.enemies; c.hostilePlayers = f.players; }
         return c;
     }
-    List<String> targets(CustomNpc npc) {
-        var result=new ArrayList<String>();
-        result.add(npc.profile()+" · "+npc.config.name+"（当前）");
-        profiles.forEach((id,e)->{
-            if(!id.equals(npc.profile())) result.add(id+" · "+e.config.name);
-        });
-        return result;
+    List<String> targets(ServerPlayer p,CustomNpc current) {
+        var names=new LinkedHashMap<UUID,String>();
+        var distances=new HashMap<UUID,Double>();
+        var dimensions=new HashMap<UUID,String>();
+        profiles.forEach((id,e)->names.put(id,NpcText.plain(e.config.name)));
+        for(var level:p.server.getAllLevels()) for(var ent:level.getAllEntities()) {
+            if(!(ent instanceof CustomNpc n) || !n.isAlive() || !n.visibleTo(p)) continue;
+            var id=n.profile();
+            names.put(id,NpcText.plain(n.config.name));
+            if(level==p.level()) distances.merge(id,Math.sqrt(p.distanceToSqr(n)),Math::min);
+            else dimensions.put(id,level.dimension().location().toString());
+        }
+        return names.keySet().stream().sorted(Comparator.<UUID>comparingDouble(id->distances.getOrDefault(id,Double.MAX_VALUE))
+            .thenComparing(names::get).thenComparing(UUID::toString)).map(id->id+" · "+
+                (distances.containsKey(id)?String.format(Locale.ROOT,"%.1f 格",distances.get(id)):dimensions.getOrDefault(id,"未加载"))
+                +"  "+names.get(id)+(id.equals(current.profile())?"（当前）":"")).toList();
+    }
+    // Prepare every affected profile first. Never publish a partial change to the catalogue.
+    String install(CustomNpc source,NpcConfig edited,List<NpcConfig.Quest> incoming) {
+        var renames=new HashMap<String,String>();
+        var removed=new HashMap<String,String>();
+        for(var q:tasks.list()) removed.put(q.id,"");
+        for(var q:incoming) {
+            var before=tasks.byKey(q.progressKey);
+            if(before==null) continue;
+            removed.remove(before.id);
+            if(!q.id.equals(before.id)) renames.put(before.id,q.id);
+        }
+        var changed=new HashMap<UUID,Entry>();
+        if(!renames.isEmpty() || !removed.isEmpty()) for(var pair:profiles.entrySet()) {
+            if(pair.getKey().equals(source.profile())) continue;
+            var e=pair.getValue();
+            var copy=NpcConfig.parse(NpcConfig.JSON.toJson(e.config));
+            if(copy==null) return "qiying.too_large";
+            if(NpcEdits.remap(copy,removed)) return "qiying.quest_in_use";
+            if(NpcEdits.remap(copy,renames)) {
+                if(!NpcNetwork.fits(copy)) return "qiying.too_large";
+                changed.put(pair.getKey(),new Entry(copy,e.revision+1,e.uniqueId));
+            }
+        }
+        if(!NpcConfig.JSON.toJson(tasks.list()).equals(NpcConfig.JSON.toJson(incoming))) tasks.replace(incoming);
+        profiles.putAll(changed);
+        if(!changed.isEmpty()) for(var level:source.level().getServer().getAllLevels()) for(var ent:level.getAllEntities()) {
+            if(ent instanceof CustomNpc n && changed.containsKey(n.profile())) apply(n,changed.get(n.profile()));
+        }
+        update(source,edited);
+        return null;
     }
     void delete(CustomNpc npc) {
         waiting.remove(npc.getUUID());
@@ -156,6 +204,11 @@ final class NpcWorld extends SavedData {
     static void join(EntityJoinLevelEvent event) {
         if (event.getEntity() instanceof CustomNpc npc && npc.owner==null && event.getLevel() instanceof ServerLevel level) {
             var world = of(level.getServer()); var e = world.profiles.get(npc.profile());
+            if(e==null && world.tasks.migrate(npc.profile(),npc.config)) {
+                e=new Entry(npc.config,npc.revision+1,npc.config.unique?npc.getUUID():null);
+                world.profiles.put(npc.profile(),e);
+                world.setDirty();
+            }
             if (e != null) {
                 if (e.config.unique && e.uniqueId != null && !e.uniqueId.equals(npc.getUUID())) { event.setCanceled(true); return; }
                 apply(npc,e);

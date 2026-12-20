@@ -37,8 +37,25 @@ final class NpcLabels {
         String lang=(biome?"biome.":"structure.")+loc.toLanguageKey();
         return I18n.exists(lang)?I18n.get(lang):id;
     }
+    static String block(String id) {
+        var key=ResourceLocation.tryParse(id);
+        return key==null?id:BuiltInRegistries.BLOCK.getOptional(key).map(b->b.getName().getString()).orElse(id);
+    }
     static String goal(NpcConfig.Goal goal,Map<String,String> names) {
         return switch(goal.type) {
+            case "CRAFT" -> "合成 · "+item(goal.target);
+            case "ADVANCEMENT" -> "达成进度 · "+names.getOrDefault("adv:"+goal.target,goal.target);
+            case "QUEST" -> "完成任务 · "+names.getOrDefault("quest:"+goal.target,goal.target);
+            case "CLICK","PLACE","BREAK" -> {
+                String action=switch(goal.type) {
+                    case "PLACE" -> "放置";
+                    case "BREAK" -> "破坏";
+                    default -> (goal.held.isEmpty()?"":"手持 "+item(goal.held)+" ")+(goal.button.equals("LEFT")?"左击":"右击")
+                        +(goal.seconds>0?" "+goal.seconds+" 秒":"");
+                };
+                var t=goal.point;
+                yield action+" · "+block(goal.target)+(t==null?"":"  "+t.dimension+" ("+(int)Math.floor(t.x)+", "+(int)Math.floor(t.y)+", "+(int)Math.floor(t.z)+")");
+            }
             case "ITEM" -> "交付 · "+item(goal.target);
             case "KILL" -> "击杀 · "+entity(goal.target);
             case "TALK" -> "交谈 · "+names.getOrDefault(goal.target,goal.target);

@@ -42,7 +42,8 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     boolean naturalInstance;
     private String homeDimension="";
     private long returnAt=-1;
-    private boolean inCombat;
+    private static final int HOME_TIMEOUT=100;
+    private long nextHomePath;
     private final java.util.LinkedHashSet<UUID> listeners=new java.util.LinkedHashSet<>();
     private float beforeTalk,returnStart;
     private int turnTicks,turnDuration;
@@ -50,7 +51,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     UUID owner;
     boolean goingToB;
     boolean isRouteSource() {return owner==null && !naturalInstance && config!=null && config.route.personal() && !level().isClientSide;}
-    boolean routePaused() {return !listeners.isEmpty() || customer!=null || returnAt>=0 || turnTicks>0 || RouteTool.editing(this);}
+    boolean routePaused() {return !listeners.isEmpty() || customer!=null || turnTicks>0 || RouteTool.editing(this);}
     boolean visibleTo(Player p) {return !isRouteSource() && (owner==null || owner.equals(p.getUUID()));}
     @Override public boolean broadcastToPlayer(ServerPlayer p) {return visibleTo(p) && super.broadcastToPlayer(p);}
     @Override public boolean shouldBeSaved() {return owner==null && super.shouldBeSaved();}
@@ -58,7 +59,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     @Override public boolean isPickable() {return !isRouteSource() && super.isPickable();}
     @Override public boolean canBeSeenAsEnemy() {return !isRouteSource() && !invincible() && super.canBeSeenAsEnemy();}
     @Override public boolean isAttackable() {return !isRouteSource() && !invincible() && super.isAttackable();}
-    @Override public boolean canBeLeashed() {return owner==null && !isRouteSource() && super.canBeLeashed();}
+    @Override public boolean canBeLeashed() {return (entityData.get(PROTECTION)&8)==0 && owner==null && !isRouteSource() && super.canBeLeashed();}
     private boolean invincible() {return (entityData.get(PROTECTION)&1)!=0;}
     boolean protectedFrom(Player p) {
         return !visibleTo(p) || (entityData.get(PROTECTION)&7)!=0;
@@ -110,28 +111,66 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
             if(turnTicks>0) {
                 float t=1f-(float)--turnTicks/turnDuration;
                 yaw=returnStart+net.minecraft.util.Mth.wrapDegrees(target-returnStart)*t*t*(3-2*t);
-            } else if(routeGoal.moving()) yaw=FREE_YAW;
+            } else if(routeGoal.moving() || returnAt>=0) yaw=FREE_YAW;
         }
         entityData.set(FORCED_YAW,yaw);
         if(yaw!=FREE_YAW) turn(yaw);
     }
     private void homeTick(ServerLevel level) {
-        boolean combat=getTarget()!=null && getTarget().isAlive();
-        if(!config.returnHome || combat) returnAt=-1;
-        else if(inCombat) returnAt=level.getGameTime()+100;
-        inCombat=combat;
-        if(returnAt<0 || level.getGameTime()<returnAt) return;
+        // A route owns its endpoints and pauses too. Natural copies never follow the manual route.
+        if(!config.returnHome || anchor==null || (!naturalInstance && config.route.enabled())
+            || (getTarget()!=null && getTarget().isAlive())) {
+            if(returnAt>=0 && anchor!=null && anchor.equals(getNavigation().getTargetPos())) getNavigation().stop();
+            returnAt=-1;
+            return;
+        }
+        boolean sameLevel=homeDimension.equals(level.dimension().location().toString());
+        Vec3 goal=Vec3.atBottomCenterOf(anchor);
+        Vec3 delta=goal.subtract(position());
+        if(sameLevel && delta.lengthSqr()<=.04) {
+            if(returnAt>=0) {
+                getNavigation().stop();
+                setDeltaMovement(0,getDeltaMovement().y,0);
+                returnAt=-1;
+            }
+            return;
+        }
+        long now=level.getGameTime();
+        if(returnAt<0) {
+            returnAt=now+HOME_TIMEOUT;
+            nextHomePath=now;
+        }
+        if(now<returnAt) {
+            if(!sameLevel || isPassenger()) return;
+            // Vanilla paths can finish short of the block center. Walk the final step directly.
+            if(delta.horizontalDistanceSqr()<.81 && Math.abs(delta.y)<.5) {
+                getNavigation().stop();
+                getMoveControl().setWantedPosition(goal.x,goal.y,goal.z,Math.min(.65,.14/config.speed));
+            } else if(now>=nextHomePath && getNavigation().isDone()) {
+                nextHomePath=now+10;
+                if(level.hasChunkAt(anchor)) getNavigation().moveTo(goal.x,goal.y,goal.z,0,1.0);
+            }
+            return;
+        }
+        if(!resetHome(level)) returnAt=now+20;
+    }
+    boolean resetHome(ServerLevel level) {
+        if(anchor==null) return false;
+        Vec3 goal=Vec3.atBottomCenterOf(anchor);
+        Vec3 delta=goal.subtract(position());
         var dim=net.minecraft.resources.ResourceLocation.tryParse(homeDimension);
         var home=dim==null?level:level.getServer().getLevel(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,dim));
-        if(home==null || anchor==null) return;
-        double x=anchor.getX()+.5,y=anchor.getY(),z=anchor.getZ()+.5;
-        if(!home.getWorldBorder().isWithinBounds(anchor) || !home.noCollision(this,getBoundingBox().move(x-getX(),y-getY(),z-getZ()))) {
-            returnAt=level.getGameTime()+20; return;
-        }
-        returnAt=-1;
-        getNavigation().stop();setLastHurtByMob(null);setDeltaMovement(Vec3.ZERO);fallDistance=0;
+        if(home==null || !home.getWorldBorder().isWithinBounds(anchor) || !home.noCollision(this,getBoundingBox().move(delta))) return false;
+        getNavigation().stop();setTarget(null);setLastHurtByMob(null);setDeltaMovement(Vec3.ZERO);fallDistance=0;
         stopRiding();
-        teleportTo(home,x,y,z,java.util.Set.of(),config.rotate?getYRot():(float)config.yaw,0);
+        if(isLeashed()) dropLeash(true,true);
+        returnAt=-1;
+        routeGoal.reset();
+        return teleportTo(home,goal.x,goal.y,goal.z,java.util.Set.of(),config.rotate?getYRot():(float)config.yaw,0);
+    }
+    void atDestination(boolean atB) {
+        var idle=atB && !config.route.idleB.isBlank()?config.route.idleB:config.idle;
+        entityData.set(VISUAL,NpcConfig.JSON.toJson(config.visual(idle)));
     }
     private int swingDelay, replan;
     private Player customer;
@@ -144,6 +183,8 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     private final java.util.ArrayDeque<Cue> cues = new java.util.ArrayDeque<>();
     private int remaining;
     private boolean resetMotion;
+    private int idleStart=-1, idleIndex=-1;
+    private java.util.List<String> idleClips=java.util.List.of();
     void enqueue(String name,int duration) {
         if (cues.size()>=24) return;
         cues.addLast(new Cue(name,Math.clamp(duration,1,1200)));
@@ -175,7 +216,8 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     public NpcConfig.Visual visual() {
         String json = entityData.get(VISUAL);
-        if (!json.equals(cachedVisual)) { cachedVisual = json; renderData = NpcConfig.JSON.fromJson(json, NpcConfig.Visual.class); }
+        if (!json.equals(cachedVisual)) { cachedVisual = json; renderData = NpcConfig.JSON.fromJson(json, NpcConfig.Visual.class);
+            idleClips=NpcConfig.sequence(renderData.idle());idleIndex=idleStart=-1; }
         return renderData;
     }
     public void preview(NpcConfig config) { preview = true; entityData.set(VISUAL, NpcConfig.JSON.toJson(config.visual())); equip(config); }
@@ -184,22 +226,39 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     @Override public void registerControllers(AnimatableManager.ControllerRegistrar registrar) {
         registrar.add(new AnimationController<>(this, "motion", 3, state -> {
             if(resetMotion) { state.getController().forceAnimationReset(); resetMotion=false; }
-            if(!cue().isBlank() && !cue().startsWith("@") && canAnimate.test(this,cue()))
+            if(!cue().isBlank() && !cue().startsWith("@") && canAnimate.test(this,cue())) {
+                idleStart=-1;
                 return state.setAndContinue(RawAnimation.begin().thenPlayAndHold(cue()));
-            String motion = motion(state.isMoving() || cue().equals("@walk"));
-            return motion.isBlank() || !canAnimate.test(this, motion) ? PlayState.STOP : state.setAndContinue(RawAnimation.begin().thenLoop(motion));
+            }
+            boolean moving=state.isMoving() || cue().equals("@walk");
+            String motion=motion(moving);
+            if(motion.isBlank() || !canAnimate.test(this,motion)) return PlayState.STOP;
+            if(!moving && visual().idleSeconds()>0 && !(preview && !previewAnimation.isBlank())) {
+                int index=(tickCount-idleStart)/(visual().idleSeconds()*20);
+                if(index!=idleIndex) {state.getController().forceAnimationReset();idleIndex=index;}
+                return state.setAndContinue(RawAnimation.begin().thenPlayAndHold(motion));
+            }
+            return state.setAndContinue(RawAnimation.begin().thenLoop(motion));
         }));
     }
-    public String motion(boolean moving) { return preview && !previewAnimation.isBlank() ? previewAnimation : moving ? visual().walk() : visual().idle(); }
+    public String motion(boolean moving) {
+        var v=visual();
+        if(preview && !previewAnimation.isBlank()) return previewAnimation;
+        if(moving) {idleStart=idleIndex=-1;return v.walk();}
+        if(idleClips.isEmpty()) return "";
+        if(idleStart<0) {idleStart=tickCount;idleIndex=-1;}
+        int period=v.idleSeconds()>0?v.idleSeconds():5;
+        return idleClips.get(((tickCount-idleStart)/(period*20))%idleClips.size());
+    }
     public boolean isPreview() { return preview; }
-    public Component label() { return Component.literal(config.name); }
+    public Component label() { return NpcText.styled(config.name); }
     void configure(NpcConfig c, boolean heal, boolean changeEquipment) {
         config = c;
         turnTicks=0;
         routeGoal.reset();
         entityData.set(PROTECTION,(byte)((c.protection.equals("INVINCIBLE")?1:c.protection.equals("PLAYERS")?2:0)
-            | (NpcConfig.FRIENDLY.equals(c.faction)?4:0)));
-        if(!c.returnHome) returnAt=-1;
+            | (NpcConfig.FRIENDLY.equals(c.faction)?4:0) | (c.leashImmune || owner!=null || isRouteSource()?8:0)));
+        if(!c.returnHome || c.route.enabled()) returnAt=-1;
         if(!c.rotate) turn((float)c.yaw);
         entityData.set(FORCED_YAW,c.rotate?FREE_YAW:(float)c.yaw);
         entityData.set(VISUAL, NpcConfig.JSON.toJson(c.visual()));
@@ -263,6 +322,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         }
     }
     @Override public void tick() {
+        if(!level().isClientSide && (entityData.get(PROTECTION)&8)!=0 && isLeashed()) dropLeash(true,true);
         if(isRouteSource()) {setDeltaMovement(Vec3.ZERO);return;}
         super.tick();
         if (remaining>0 && --remaining==0) { cues.removeFirst(); startCue(); }
@@ -288,7 +348,10 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
                 setTarget(best);
             }
         }
-        if (config.movement.equals("FLY") && getTarget() == null && !config.route.enabled()) { setNoGravity(true); setDeltaMovement(getDeltaMovement().scale(.72)); }
+        if (config.movement.equals("FLY") && getTarget() == null && !config.route.enabled()) {
+            setNoGravity(returnAt<0);
+            if(returnAt<0) setDeltaMovement(getDeltaMovement().scale(.72));
+        }
         if (config.sunburn && tickCount % 20 == 0 && isSunBurnTick()) {
             if (getItemBySlot(EquipmentSlot.HEAD).isEmpty()) igniteForSeconds(8);
         }
@@ -374,7 +437,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         tag.putString("QiyingConfig", NpcConfig.JSON.toJson(config));
         tag.putUUID("QiyingProfile", profile()); tag.putInt("QiyingRevision", revision); tag.putBoolean("QiyingNatural", naturalInstance);
         tag.putString("QiyingHomeDimension",homeDimension.isBlank()?level().dimension().location().toString():homeDimension);
-        if(config.returnHome && (returnAt>=0 || inCombat)) tag.putLong("QiyingReturnAt",inCombat?level().getGameTime()+100:returnAt);
+        if(config.returnHome && returnAt>=0) tag.putLong("QiyingReturnAt",returnAt);
         if(config.route.enabled()) writeTravel(tag);
         if (anchor != null) tag.putLong("QiyingAnchor", anchor.asLong());
         if (offers != null) MerchantOffers.CODEC.encodeStart(registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), offers).result().ifPresent(nbt -> tag.put("QiyingOffers", nbt));

@@ -53,14 +53,16 @@ final class QuestScreen extends Screen {
             int current=entry.progress().counts().get(i);
             text((current==goal.count?"◆ ":"◇ ")+NpcLabels.goal(goal,entry.names())+"   "+current+" / "+goal.count);
         }
-        if(q.npcOnly) text("需返回委托人处交付");
+        if(!q.recipient.isEmpty()) text("交付给 · "+entry.names().getOrDefault(q.recipient,q.recipient)
+            +(q.option.isEmpty()?"":" ／ 选择「"+entry.names().getOrDefault(q.option,q.option)+"」"));
+        else if(q.npcOnly) text("需通过 NPC 对话提交");
         if(!r.item.isBlank()) text("奖励 · "+item(r.item)+" ×"+r.count);
         if(r.xp>0) text("经验 · "+r.xp);
         if(!r.advancement.isBlank()) text("进度 · "+r.advancement);
         if(r.npcFavor!=0 || r.factionFavor!=0) text("好感变化 · 个人 "+r.npcFavor+" / 阵营 "+r.factionFavor);
         offset=Math.min(offset,Math.max(0,lines.size()-visible));
         boolean ready=entry.progress().ready();
-        String caption=data.done()?"已领取":q.npcOnly?"请找委托人":!ready?"目标未完成":q.goals.stream().noneMatch(g->g.type.equals("ITEM"))?"领取奖励":"交付并领奖";
+        String caption=data.done()?"已领取":q.npcOnly?"请找 NPC 交付":!ready?"目标未完成":q.goals.stream().noneMatch(g->g.type.equals("ITEM"))?"领取奖励":"交付并领奖";
         var claim=addRenderableWidget(RpgUi.button(x+w-94,y+h-28,85,20,caption,()->PacketDistributor.sendToServer(new NpcNetwork.ToServer("claim",data.page(),entry.profile(),entry.revision(),q.id))));
         claim.active=!data.done() && !q.npcOnly && ready;
     }

@@ -27,5 +27,9 @@
   "qiying.route_short": "Add at least two waypoints.",
   "qiying.route_full": "You may set up to 32 waypoints.",
   "qiying.route_added": "Added waypoint %s at %s. Right-click air to finish.",
-  "qiying.route_blocked": "The start is obstructed. Choose a clear spot for A."
+  "qiying.route_blocked": "The start is obstructed. Choose a clear spot for A.",
+  "qiying.delivery": "Save the recipient first. Select a free option or an option that submits the same quest.",
+  "qiying.dependency": "Missing prerequisite or circular quest dependency.",
+  "qiying.quest_in_use": "Remove references from other NPC dialogues or routes before deleting this quest.",
+  "qiying.reset_blocked": "The original position is blocked or unavailable."
 }

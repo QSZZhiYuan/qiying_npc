@@ -14,7 +14,7 @@ final class NpcDialogueScreen extends Screen {
     private boolean sent;
     private int top, visible, offset, page, per, pages, optionX;
     private List<FormattedCharSequence> lines=List.of(),names=List.of(),titles=List.of();
-    NpcDialogueScreen(int entity,NpcNetwork.Scene scene) { super(Component.literal(scene.name())); this.entity=entity; this.scene=scene; }
+    NpcDialogueScreen(int entity,NpcNetwork.Scene scene) { super(NpcText.styled(scene.name())); this.entity=entity; this.scene=scene; }
     @Override protected void init() {
         int w=Math.min(540,width-64);
         visible=Math.clamp(height/105,2,4);
@@ -22,9 +22,9 @@ final class NpcDialogueScreen extends Screen {
         visible=Math.max(1,Math.min(visible,lines.size()));
         offset=Math.clamp(offset,0,Math.max(0,lines.size()-visible));
         int panel=Math.min(width-24,612);
-        names=font.split(Component.literal(scene.name()),panel-62);
-        titles=scene.title().isBlank()?List.of():font.split(Component.literal(scene.title()),panel-40);
-        top=height-50-visible*12-13*(names.size()-1+titles.size())-(lines.size()>visible?12:0);
+        names=font.split(getTitle(),panel-62);
+        titles=scene.title().isBlank()?List.of():font.split(NpcText.styled(scene.title()),(int)((panel-40)/NpcText.TITLE_SCALE));
+        top=height-50-visible*12-13*(names.size()-1)-11*titles.size()-(lines.size()>visible?12:0);
         int count=scene.options().size()+(scene.leave()?1:0);
         per=Math.clamp((top-54)/24,1,3); pages=Math.max(1,(count+per-1)/per); page=Math.clamp(page,0,pages-1);
         int n=Math.min(per,count-page*per),ww=Math.clamp(width*2/5,139,265);
@@ -81,8 +81,12 @@ final class NpcDialogueScreen extends Screen {
             divider+=13;
         }
         for(var line:titles) {
-            g.drawString(font,line,mid-font.width(line)/2,divider,RpgUi.MINT,false);
-            divider+=13;
+            g.pose().pushPose();
+            g.pose().translate(mid,divider,0);
+            g.pose().scale(NpcText.TITLE_SCALE,NpcText.TITLE_SCALE,1);
+            g.drawString(font,line,-font.width(line)/2,0,RpgUi.MINT,false);
+            g.pose().popPose();
+            divider+=11;
         }
         g.fill(x+14,divider,x+w-14,divider+1,0x998b5e31);
         g.fill(x+14,divider+1,x+w-14,divider+2,0x99fff0be);

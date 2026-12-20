@@ -12,12 +12,16 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
 final class QuestEvents {
     static QuestLogic book(ServerPlayer p,UUID id,NpcConfig c) {
-        return new QuestLogic(NpcNetwork.bucket(p,"QiyingQuest"),NpcNetwork.bucket(p,"QiyingProgress"),id,c,item->{
+        return new QuestLogic(NpcNetwork.bucket(p,"QiyingQuest"),NpcNetwork.bucket(p,"QiyingProgress"),
+            NpcNetwork.bucket(p,"QiyingFavor"),id,c,item->{
             var required=NpcConfig.stack(item,1);
             if(required.isEmpty()) return 0;
             int have=0;
             for(var stack:p.getInventory().items) if(stack.is(required.getItem())) have+=stack.getCount();
             return have;
+        }).global(NpcWorld.of(p.server).tasks,NpcNetwork.bucket(p,"QiyingIssuers"),target->{
+            var a=p.server.getAdvancements().get(ResourceLocation.parse(target));
+            return a!=null && p.getAdvancements().getOrStartProgress(a).isDone();
         });
     }
     static boolean submit(ServerPlayer p,QuestLogic book,NpcConfig.Quest q) {
@@ -31,18 +35,27 @@ final class QuestEvents {
             p.getInventory().setChanged();
         });
     }
-    static void visit(ServerPlayer p,Predicate<NpcConfig.Goal> matches) {
+    static void active(ServerPlayer p,java.util.function.BiConsumer<QuestLogic,NpcConfig.Quest> action) {
         if(!p.isAlive() || p.isSpectator()) return;
         var states=NpcNetwork.bucket(p,"QiyingQuest");
+        var world=NpcWorld.of(p.server);
         for(String key:states.getAllKeys()) {
-            if(states.getInt(key)!=1 || key.indexOf(':')!=36) continue;
-            UUID id;
-            try { id=UUID.fromString(key.substring(0,36)); } catch(IllegalArgumentException ex) { continue; }
-            var c=NpcWorld.of(p.server).lookup(id);
-            if(c==null) continue;
-            var q=c.quest(key.substring(37));
-            if(q!=null) book(p,id,c).advance(q,matches);
+            if(states.getInt(key)!=1) continue;
+            var q=world.tasks.byKey(key);
+            if(q==null) continue;
+            var id=QuestCatalog.issuer(NpcNetwork.bucket(p,"QiyingIssuers"),q);
+            var c=world.lookup(id);
+            if(c!=null) action.accept(book(p,id,c),q);
         }
+    }
+    static void visit(ServerPlayer p,Predicate<NpcConfig.Goal> matches) {
+        active(p,(logic,q)->logic.advance(q,matches));
+    }
+    static void craft(net.neoforged.neoforge.event.entity.player.PlayerEvent.ItemCraftedEvent event) {
+        var stack=event.getCrafting();
+        if(!(event.getEntity() instanceof ServerPlayer p) || stack.isEmpty()) return;
+        String item=BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        active(p,(logic,q)->logic.advance(q,g->g.type.equals("CRAFT") && g.target.equals(item),stack.getCount()));
     }
     static void kill(LivingDeathEvent event) {
         if(!event.isCanceled() && event.getSource().getEntity() instanceof ServerPlayer p && event.getEntity()!=p) {
@@ -51,7 +64,10 @@ final class QuestEvents {
         }
     }
     static void tick(PlayerTickEvent.Post e) {
-        if(e.getEntity() instanceof ServerPlayer p && p.tickCount%10==0) location(p);
+        if(e.getEntity() instanceof ServerPlayer p) {
+            if(p.tickCount%10==0) {location(p);QuestBlocks.sync(p);}
+            QuestBlocks.tick(p);
+        }
     }
     static void location(ServerPlayer p) {
         var level=p.serverLevel(); var pos=p.blockPosition();
@@ -101,12 +117,17 @@ final class QuestEvents {
             try { return UUID.fromString(target).toString().equals(target); } catch(IllegalArgumentException ex) { return false; }
         }
         if(goal.type.equals("POSITION")) return destination(p,goal.point)!=null;
+        if(goal.type.equals("QUEST")) return !target.isEmpty();
         boolean tag=target.startsWith("#");
         var id=ResourceLocation.tryParse(tag?target.substring(1):target);
         if(id==null || id.getPath().isEmpty()) return false;
         var access=p.server.registryAccess();
         return switch(goal.type) {
-            case "ITEM" -> !tag && !NpcConfig.stack(target,1).isEmpty();
+            case "CLICK","BREAK","PLACE" -> !tag && destination(p,goal.point)!=null
+                && BuiltInRegistries.BLOCK.getOptional(id).filter(b->!b.defaultBlockState().isAir()).isPresent()
+                && (goal.held.isEmpty() || !NpcConfig.stack(goal.held,1).isEmpty());
+            case "ADVANCEMENT" -> !tag && p.server.getAdvancements().get(id)!=null;
+            case "ITEM","CRAFT" -> !tag && !NpcConfig.stack(target,1).isEmpty();
             case "KILL" -> !tag && BuiltInRegistries.ENTITY_TYPE.containsKey(id);
             case "STRUCTURE" -> tag?access.registryOrThrow(Registries.STRUCTURE).getTag(TagKey.create(Registries.STRUCTURE,id)).isPresent()
                 :access.registryOrThrow(Registries.STRUCTURE).containsKey(id);

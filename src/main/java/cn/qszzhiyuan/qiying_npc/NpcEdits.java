@@ -8,18 +8,40 @@ final class NpcEdits {
     private NpcEdits() {}
 
     private static void changeGate(NpcConfig.Line line,String old,String id) {
-        for(int i=line.conditionCount()-1;i>=0;i--) if(line.condition(i).gate.equals(old)) {
+        for(int i=line.questCount()-1;i>=0;i--) if(line.condition(i).gate.equals(old)) {
             if(id==null) line.removeGate(i);
             else line.condition(i).gate=id;
         }
     }
 
+    // Apply simultaneous renames once, including swaps between two task IDs.
+    static boolean remap(NpcConfig c,java.util.Map<String,String> ids) {
+        boolean changed=ids.containsKey(c.route.quest);
+        if(changed) c.route.quest=ids.get(c.route.quest);
+        for(var n:c.dialogue) {
+            changed|=remapLine(n,ids);
+            for(var o:n.options) {
+                changed|=remapLine(o,ids);
+                if(ids.containsKey(o.quest)) {o.quest=ids.get(o.quest);changed=true;}
+            }
+        }
+        return changed;
+    }
+    private static boolean remapLine(NpcConfig.Line line,java.util.Map<String,String> ids) {
+        boolean changed=false;
+        for(int i=0;i<line.questCount();i++) {
+            var gate=line.condition(i);
+            if(ids.containsKey(gate.gate)) {gate.gate=ids.get(gate.gate);changed=true;}
+        }
+        return changed;
+    }
     static String rename(NpcConfig c, boolean task, String old, String id) {
         if (id.isEmpty() || !NpcConfig.key(id).equals(id)) return "请使用小写字母、数字、点、横线或下划线";
         if (old.equals(id)) return "";
         if (task ? c.quest(id)!=null : c.node(id)!=null) return "此编号已使用";
         if (task) {
             c.quest(old).id=id;
+            for(var q:c.quests) for(var g:q.goals) if(g.type.equals("QUEST") && g.target.equals(old)) g.target=id;
             if(c.route.quest.equals(old)) c.route.quest=id;
             for(var n:c.dialogue) {
                 changeGate(n,old,id);
@@ -62,6 +84,7 @@ final class NpcEdits {
     static String link(NpcConfig.Node node, NpcConfig.Quest q) {
         var additions=new ArrayList<NpcConfig.Option>();
         for (String action:List.of("ACCEPT","COMPLETE")) {
+            if(action.equals("COMPLETE") && !q.recipient.isEmpty()) continue;
             if (node.options.stream().anyMatch(o->o.action.equals(action) && o.quest.equals(q.id))) continue;
             var o=new NpcConfig.Option();
             o.action=action;
@@ -81,7 +104,7 @@ final class NpcEdits {
     // Build the whole branch only when both the directory and the source have space.
     static String hunt(NpcConfig config,NpcConfig.Node source,NpcConfig.Quest task) {
         if(config.dialogue.size()>=24 || source.options.size()>5) return "需要一个空段落名额和三个选项空位";
-        if(source.options.stream().anyMatch(o->o.quest.equals(task.id) || java.util.stream.IntStream.range(0,o.conditionCount()).anyMatch(i->o.condition(i).gate.equals(task.id))))
+        if(source.options.stream().anyMatch(o->o.quest.equals(task.id) || java.util.stream.IntStream.range(0,o.questCount()).anyMatch(i->o.condition(i).gate.equals(task.id))))
             return "该段已有此任务的选项，请选择其他段落";
         if(!source.when.equals("ANY")) return "请选择不限制任务状态的段落";
         var report=new NpcConfig.Node();

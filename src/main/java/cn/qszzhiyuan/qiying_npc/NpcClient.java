@@ -36,8 +36,15 @@ public final class NpcClient {
     @SubscribeEvent public static void keys(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent e) { e.register(JOURNAL); }
     @EventBusSubscriber(modid=QiyingNpc.MOD_ID,value=Dist.CLIENT)
     static final class Inputs {
+        @SubscribeEvent public static void input(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered e) {
+            QuestBlockClient.input(e);
+        }
+        @SubscribeEvent public static void logout(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
+            QuestBlockClient.clear();editorParts.setLength(0);
+        }
         @SubscribeEvent public static void tick(net.neoforged.neoforge.client.event.ClientTickEvent.Post e) {
             var mc=Minecraft.getInstance();
+            QuestBlockClient.tick(mc);
             while(JOURNAL.consumeClick()) if(mc.screen==null && mc.player!=null) QuestScreen.request(false,0);
         }
     }
@@ -58,9 +65,11 @@ public final class NpcClient {
         manager.play(instance);
         return instance;
     }
+    private static final StringBuilder editorParts=new StringBuilder();
     private static void open(NpcNetwork.ToClient packet) {
         var mc = Minecraft.getInstance();
         switch (packet.kind()) {
+            case "markPart","marks" -> QuestBlockClient.receive(packet.data());
             case "motion" -> { if(mc.level!=null && mc.level.getEntity(packet.entity()) instanceof CustomNpc npc) animate(npc,packet.data()); }
             case "journal" -> {
                 if(mc.screen==null || mc.screen instanceof QuestScreen)
@@ -68,16 +77,21 @@ public final class NpcClient {
             }
             case "route" -> mc.setScreen(new RouteScreen(packet.entity(),NpcConfig.JSON.fromJson(packet.data(),RouteTool.Panel.class)));
             case "routeSaved" -> {if(mc.screen instanceof RouteScreen s && s.entity==packet.entity()) mc.setScreen(null);}
-            case "edit" -> mc.setScreen(new NpcEditorScreen(packet.entity(),NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Editor.class)));
+            case "editPart" -> editorParts.append(packet.data());
+            case "edit" -> {
+                String data=editorParts.toString(); editorParts.setLength(0);
+                mc.setScreen(new NpcEditorScreen(packet.entity(),NpcConfig.JSON.fromJson(data,NpcNetwork.Editor.class)));
+            }
+            case "reset" -> {if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity()) s.resetDone();}
             case "scene" -> {
                 var scene=NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Scene.class);
                 mc.setScreen(new NpcDialogueScreen(packet.entity(),scene)); sound(scene.sound());
             }
             case "sound" -> sound(NpcConfig.JSON.fromJson(packet.data(),String.class));
             case "deleted" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity()) mc.setScreen(null); }
-            case "people","structures" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity())
+            case "people","structures","options","advancements" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity())
                 s.targets(packet.kind(),List.of(NpcConfig.JSON.fromJson(packet.data(),String[].class))); }
-            case "saved" -> { if (mc.screen instanceof NpcEditorScreen s && s.entity == packet.entity()) s.saved(Integer.parseInt(packet.data())); }
+            case "saved" -> { if (mc.screen instanceof NpcEditorScreen s && s.entity == packet.entity()) s.saved(NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Saved.class)); }
             case "rejected" -> {
                 String error=NpcConfig.JSON.fromJson(packet.data(),String.class);
                 if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity()) s.rejected(error);
@@ -181,23 +195,24 @@ public final class NpcClient {
             try { h=drawBody(npc,yaw,tick,pose,buffers,light,h); } finally { pose.popPose(); }
             var v=npc.visual();
             if(npc.isPreview() || npc.isInvisible() || !Minecraft.renderNames() || entityRenderDispatcher.distanceToSqr(npc)>4096 || v.name().isEmpty() && v.title().isEmpty()) return;
-            // Occlude the entire badge by sight line, never individual glyphs by the wall behind it.
+            // Occlude both lines together so a wall cannot clip individual letters.
             var mc=Minecraft.getInstance();
             var camera=mc.gameRenderer.getMainCamera().getPosition();
             var at=npc.getPosition(tick);
             if(!clear(npc,camera,at.add(0,h*.82,0)) && !clear(npc,camera,at.add(0,h*.45,0))) return;
             var font=mc.font;
-            int max=Math.max(font.width(v.name()),font.width(v.title()));
+            var nameText=NpcText.styled(v.name());
+            var titleText=NpcText.styled(v.title());
+            int max=Math.max(font.width(nameText),(int)Math.ceil(font.width(titleText)*NpcText.TITLE_SCALE));
             float scale=Math.clamp(3.15f/Math.max(1,max),.016f,.025f);
             int wrap=(int)(3.15f/scale);
-            var name=font.split(net.minecraft.network.chat.Component.literal(v.name()),wrap);
-            var title=font.split(net.minecraft.network.chat.Component.literal(v.title()),wrap);
+            var name=font.split(nameText,wrap);
+            var title=font.split(titleText,(int)(wrap/NpcText.TITLE_SCALE));
             pose.pushPose();
             pose.translate(0,h+.40+v.offset(),0);
             pose.mulPose(entityRenderDispatcher.cameraOrientation());pose.scale(scale,-scale,scale);
-            int y=0;
-            if(!v.title().isEmpty()) y=lines(title,y,0xffc2f1f2,pose,buffers);
-            if(!v.name().isEmpty()) lines(name,y,0xffffe2a3,pose,buffers);
+            if(!v.title().isEmpty()) lines(title,NpcText.TITLE_SCALE,0xffc2f1f2,pose,buffers);
+            if(!v.name().isEmpty()) lines(name,1,0xffffe2a3,pose,buffers);
             pose.popPose();
         }
         private boolean clear(CustomNpc npc,net.minecraft.world.phys.Vec3 from,net.minecraft.world.phys.Vec3 to) {
@@ -205,22 +220,20 @@ public final class NpcClient {
                 net.minecraft.world.level.ClipContext.Block.VISUAL,net.minecraft.world.level.ClipContext.Fluid.NONE,npc))
                 .getType()==net.minecraft.world.phys.HitResult.Type.MISS;
         }
-        private int lines(List<net.minecraft.util.FormattedCharSequence> rows,int y,int color,PoseStack pose,MultiBufferSource buffers) {
+        private void lines(List<net.minecraft.util.FormattedCharSequence> rows,float size,int color,PoseStack pose,MultiBufferSource buffers) {
             var font=Minecraft.getInstance().font;
+            pose.pushPose();
+            pose.scale(size,size,1);
+            int y=0;
             for(var text:rows.reversed()) {
                 int light=net.minecraft.client.renderer.LightTexture.FULL_BRIGHT;
                 float half=font.width(text)/2f;
                 var matrix=pose.last().pose();
-                // In a no-depth pass the font background would be drawn OVER its own glyphs.
-                var bg=buffers.getBuffer(net.minecraft.client.renderer.RenderType.textBackgroundSeeThrough());
-                bg.addVertex(matrix,-half-2,y-1,0).setColor(0x880e1019).setLight(light);
-                bg.addVertex(matrix,-half-2,y+10,0).setColor(0x880e1019).setLight(light);
-                bg.addVertex(matrix,half+2,y+10,0).setColor(0x880e1019).setLight(light);
-                bg.addVertex(matrix,half+2,y-1,0).setColor(0x880e1019).setLight(light);
                 font.drawInBatch(text,-half,y,color,true,matrix,buffers,net.minecraft.client.gui.Font.DisplayMode.SEE_THROUGH,0,light);
                 y-=font.lineHeight+3;
             }
-            return y;
+            pose.popPose();
+            pose.translate(0,y*size,0);
         }
         private float drawBody(CustomNpc npc,float yaw,float tick,PoseStack pose,MultiBufferSource buffers,int light,float height) {
             if (npc.visual().appearance().equals("vanilla")) {

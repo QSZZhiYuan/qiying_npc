@@ -42,6 +42,9 @@ public final class QiyingNpc {
         NeoForge.EVENT_BUS.addListener(NpcWorld::join);
         NeoForge.EVENT_BUS.addListener(PlayerTrades::tick);
         NeoForge.EVENT_BUS.addListener(QuestEvents::tick);
+        NeoForge.EVENT_BUS.addListener(QuestEvents::craft);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST,QuestBlocks::place);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST,QuestBlocks::destroy);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST,QuestEvents::kill);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST,CustomNpc::creatureDamage);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST,

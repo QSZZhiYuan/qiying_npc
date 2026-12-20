@@ -75,8 +75,8 @@ final class RouteTool extends Item {
             return InteractionResult.CONSUME;
         }
         bind(p,n,true,r);
-        NpcNetwork.send(p,"route",n,new Panel(n.getUUID(),n.revision,n.config.name,r,
-            c.quests.stream().map(q->new Task(q.id,q.title)).toList(),here));
+        NpcNetwork.send(p,"route",n,new Panel(n.getUUID(),n.revision,NpcText.plain(n.config.name),r,
+            NpcWorld.of(p.server).tasks.list().stream().map(q->new Task(q.id,q.title)).toList(),here));
         return InteractionResult.CONSUME;
     }
     private static void reject(ServerPlayer p,int id,String key) {
@@ -105,7 +105,9 @@ final class RouteTool extends Item {
         r.dimension=p.level().dimension().location().toString();
         if(close) {bind(p,n,false,r);return;}
         var c=world.editorCopy(n);
+        c.quests=world.tasks.list();
         String error=r.validate(c,p.serverLevel());
+        c.quests=new ArrayList<>();
         if(error!=null) {reject(p,msg.entity(),error);return;}
         c.route=r;
         String json=NpcConfig.JSON.toJson(c);

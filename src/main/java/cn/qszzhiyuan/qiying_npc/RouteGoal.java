@@ -12,21 +12,26 @@ final class RouteGoal extends Goal {
     private final CustomNpc actor;
     private int index, direction=1, wait, retry, failures;
     private BlockPos roam;
-    private boolean moving;
+    private boolean moving,arrived;
     RouteGoal(CustomNpc actor) {
         this.actor=actor;
         setFlags(EnumSet.of(Flag.MOVE,Flag.LOOK));
     }
     void reset() {
+        if(arrived) actor.atDestination(false);
+        arrived=false;
         index=wait=retry=failures=0;direction=1;roam=null;moving=false;
     }
     void save(CompoundTag t) {
+        t.putBoolean("AtB",arrived);
         t.putInt("Step",index);t.putBoolean("Reverse",direction<0);
     }
     void load(CompoundTag t) {
         reset();
         index=Math.clamp(t.getInt("Step"),0,Math.max(0,actor.config.route.points.size()-1));
         direction=t.getBoolean("Reverse")?-1:1;
+        arrived=t.getBoolean("AtB") && actor.config.route.personal() && actor.goingToB;
+        if(arrived) actor.atDestination(true);
     }
     @Override public boolean canUse() {
         var r=actor.config.route;
@@ -56,6 +61,7 @@ final class RouteGoal extends Goal {
         var nav=actor.getNavigation();
         if(r.personal()) {
             int desired=actor.goingToB?1:-1;
+            if(arrived && desired<0) {arrived=false;actor.atDestination(false);}
             if(direction!=desired) {
                 direction=desired;
                 index=Math.clamp(index+direction,0,r.points.size()-1);
@@ -90,6 +96,11 @@ final class RouteGoal extends Goal {
         double dx=actor.getX()-point.getX()-.5,dz=actor.getZ()-point.getZ()-.5;
         if(dx*dx+dz*dz<.37 && Math.abs(actor.getY()-point.getY())<1.1) {
             nav.stop();moving=false;
+            if(r.personal() && actor.goingToB && index==r.points.size()-1 && !arrived) {
+                arrived=true;
+                actor.atDestination(true);
+                NpcNetwork.play(actor,r.arrival);
+            }
             if(!r.personal() || index!=(direction>0?r.points.size()-1:0)) advance(r);
             return;
         }

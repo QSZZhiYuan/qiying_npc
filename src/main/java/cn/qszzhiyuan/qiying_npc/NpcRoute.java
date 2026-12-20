@@ -8,6 +8,7 @@ import net.minecraft.server.level.ServerLevel;
 final class NpcRoute {
     static final int MAX=32;
     String mode="OFF", quest="", stage="ACTIVE", dimension="";
+    String arrival="", idleB="";
     int radius=6, pause=2;
     boolean loop;
     List<Waypoint> points=new ArrayList<>();
@@ -28,6 +29,8 @@ final class NpcRoute {
         });
     }
     void clean() {
+        arrival=NpcConfig.text(arrival,160).trim();
+        idleB=NpcConfig.text(idleB,160).trim();
         mode=NpcConfig.oneOf(mode,"OFF","PATROL","ROAM","QUEST");
         stage=NpcConfig.oneOf(stage,"ACTIVE","READY","INCOMPLETE","DONE");
         dimension=NpcConfig.id(dimension);quest=NpcConfig.key(quest);

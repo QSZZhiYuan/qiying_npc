@@ -6,30 +6,47 @@ import net.minecraft.nbt.CompoundTag;
 
 /** All progress belongs to one player. The issuer's profile survives respawns. */
 final class QuestLogic {
-    private final CompoundTag states, progress;
+    private final CompoundTag states, progress, favor;
     private final UUID profile;
     private final NpcConfig config;
     private final ToIntFunction<String> inventory;
+    private Function<String,NpcConfig.Quest> lookup;
+    private Predicate<String> advancement=id->false;
+    private CompoundTag issuers=new CompoundTag();
+    QuestLogic global(QuestCatalog tasks,CompoundTag acceptedFrom,Predicate<String> hasAdvancement) {
+        lookup=tasks::get; issuers=acceptedFrom; advancement=hasAdvancement;
+        return this;
+    }
 
     QuestLogic(CompoundTag states, CompoundTag progress, UUID profile, NpcConfig config, ToIntFunction<String> inventory) {
+        this(states, progress, new CompoundTag(), profile, config, inventory);
+    }
+    QuestLogic(CompoundTag states, CompoundTag progress, CompoundTag favor, UUID profile, NpcConfig config, ToIntFunction<String> inventory) {
+        this.favor=favor; lookup=config::quest;
         this.states=states; this.progress=progress; this.profile=profile; this.config=config; this.inventory=inventory;
     }
-    String key(NpcConfig.Quest q) { return profile+":"+q.id; }
+    int personalFavor() { return favor.getInt("npc:"+profile); }
+    int factionFavor() { return config.faction.isBlank()?0:favor.getInt("faction:"+config.faction); }
+    String key(NpcConfig.Quest q) { return q.progressKey; }
     int state(NpcConfig.Quest q) { return states.getInt(key(q)); }
     boolean accept(NpcConfig.Quest q) {
         if(state(q)!=0) return false;
         states.putInt(key(q),1);
+        issuers.putUUID(key(q),profile);
         progress.remove(key(q));
         return true;
     }
     void advance(NpcConfig.Quest q, Predicate<NpcConfig.Goal> matches) {
+        advance(q,matches,1);
+    }
+    void advance(NpcConfig.Quest q, Predicate<NpcConfig.Goal> matches,int amount) {
         if(state(q)!=1) return;
         var data=progress.getCompound(key(q));
         for(var g:q.goals) {
-            if(g.type.equals("ITEM")) continue;
+            if(g.type.equals("ITEM") || g.type.equals("QUEST") || g.type.equals("ADVANCEMENT")) continue;
             String id=g.key(); int before=data.getInt(id);
             if(before<g.count && matches.test(g)) {
-                data.putInt(id,before+1);
+                data.putInt(id,Math.min(g.count,before+amount));
                 progress.put(key(q),data);
             }
         }
@@ -40,7 +57,15 @@ final class QuestLogic {
         List<Integer> counts=new ArrayList<>();
         boolean ready=true;
         for(var g:q.goals) {
-            int count=state(q)==2?g.count:g.type.equals("ITEM")?inventory.applyAsInt(g.target):data.getInt(g.key());
+            int count=state(q)==2?g.count:switch(g.type) {
+                case "ITEM" -> inventory.applyAsInt(g.target);
+                case "QUEST" -> {
+                    var required=lookup.apply(g.target);
+                    yield required!=null && state(required)==2?1:0;
+                }
+                case "ADVANCEMENT" -> advancement.test(g.target)?1:0;
+                default -> data.getInt(g.key());
+            };
             counts.add(Math.min(g.count,count));
             if(count<g.count) ready=false;
         }
@@ -55,7 +80,7 @@ final class QuestLogic {
         return true;
     }
     boolean matches(String quest,int mask) {
-        var q=config.quest(quest);
+        var q=lookup.apply(quest);
         if(q==null) return false;
         return switch(state(q)) {
             case 0 -> (mask & 1)!=0;
@@ -67,7 +92,9 @@ final class QuestLogic {
     boolean visible(NpcConfig.Line line) {
         if(line.conditionCount()==0) return true;
         boolean any=Boolean.TRUE.equals(line.anyQuest);
-        for(int i=0;i<line.conditionCount();i++) {
+        if(line.personalFavor!=null && line.personalFavor.matches(personalFavor())==any) return any;
+        if(line.factionFavor!=null && line.factionFavor.matches(factionFavor())==any) return any;
+        for(int i=0;i<line.questCount();i++) {
             var g=line.condition(i);
             if(matches(g.gate,g.mask())==any) return any;
         }
@@ -76,7 +103,7 @@ final class QuestLogic {
     NpcConfig.Node resolve(String id) {
         var requested=config.node(id);
         if(id.equals(config.opening)) {
-            for(var n:config.dialogue) if(n.intro && !n.when.equals("ANY") && visible(n)) return n;
+            for(var n:config.dialogue) if(n.intro && n.conditionCount()>0 && visible(n)) return n;
         }
         if(requested!=null && visible(requested)) return requested;
         var fallback=config.node(config.opening);

@@ -122,6 +122,55 @@ public class EditorChecks {
         System.out.println("Quest checks passed: two players, goal persistence, gates, completion, trade, migration");
     }
 
+    private static void favorChecks() {
+        var cfg=NpcConfig.fresh();
+        var start=cfg.dialogue.getFirst();
+        var trade=new NpcConfig.Option();
+        trade.trade=true;
+        trade.personalFavor=new NpcConfig.FavorGate();
+        trade.personalFavor.value=20;
+        start.options.add(trade);
+        var welcome=new NpcConfig.Node();
+        welcome.id="welcome";welcome.intro=true;
+        welcome.factionFavor=new NpcConfig.FavorGate();
+        welcome.factionFavor.value=-5;
+        welcome.factionFavor.comparison=NpcConfig.Comparison.AT_MOST;
+        cfg.dialogue.add(welcome);
+        var saved=NpcConfig.parse(NpcConfig.JSON.toJson(cfg));
+        var profile=java.util.UUID.randomUUID();
+        var favor=new net.minecraft.nbt.CompoundTag();
+        var a=new QuestLogic(new net.minecraft.nbt.CompoundTag(),new net.minecraft.nbt.CompoundTag(),favor,profile,saved,s->0);
+        var b=new QuestLogic(new net.minecraft.nbt.CompoundTag(),new net.minecraft.nbt.CompoundTag(),profile,saved,s->0);
+        var node=saved.node("start");
+        var option=node.options.getFirst();
+        check(option.validGates(java.util.Set.of()) && option.questCount()==0 && a.choices(node).isEmpty(),"Favor without tasks");
+        favor.putInt("npc:"+profile,19);
+        check(!a.visible(option),"Below threshold");
+        favor.putInt("npc:"+profile,20);
+        check(a.choices(node).equals(java.util.List.of(0)) && !b.visible(option),"Individual favor at threshold");
+        favor.putInt("faction:"+saved.faction,-5);
+        check(a.resolve(saved.opening)==saved.node("welcome") && b.resolve(saved.opening)==node,"Faction intro by player");
+        var q=new NpcConfig.Quest();
+        saved.quests.add(q);
+        option.addGate(q.id);option.when="ACTIVE";
+        check(!a.visible(option),"Favor AND quest");
+        option.anyQuest=true;
+        var roundTrip=NpcConfig.parse(NpcConfig.JSON.toJson(saved)).node("start").options.getFirst();
+        check(a.visible(roundTrip) && !b.visible(roundTrip),"Persisted favor OR quest");
+        b.accept(q);
+        check(b.visible(roundTrip),"Quest satisfies OR");
+        var intro=saved.node("welcome");
+        intro.addGate(q.id);intro.when="DONE";
+        NpcEdits.deleteQuest(saved,q);
+        check(intro.intro && a.resolve(saved.opening)==intro && a.visible(option) && !b.visible(option),"Remove task, retain favor");
+        option.clearConditions();
+        check(option.conditionCount()==0 && b.visible(option),"Clear all conditions");
+        var colored=NpcText.styled("&6旅人&A林&r风");
+        check(colored.getString().equals("旅人林风") && colored.getSiblings().getFirst().getStyle().getColor().getValue()==0xffaa00
+            && colored.getSiblings().getLast().getStyle().getColor()==null && NpcText.plain("&&a &z").equals("&a &z"),"Color and reset");
+        System.out.println("Personal and faction favor, combined conditions and name colors passed");
+    }
+
     private static void routeChecks() {
         var config=NpcConfig.fresh();
         var q=new NpcConfig.Quest();
@@ -173,6 +222,85 @@ public class EditorChecks {
             && NpcConfig.id(null).isEmpty() && NpcConfig.id(" ").isEmpty(), "Keep unrelated namespaces and empty IDs");
         System.out.println("Route, multiple states, AND/OR, protection and old namespace passed");
     }
+    private static void globalChecks() {
+        var issuer=java.util.UUID.randomUUID();
+        var recipient=java.util.UUID.randomUUID();
+        var first=NpcConfig.fresh();
+        var second=NpcConfig.fresh();
+        var tasks=new QuestCatalog();
+        for(var config:java.util.List.of(first,second)) {
+            var quest=new NpcConfig.Quest();
+            quest.goals.add(new NpcConfig.Goal("ITEM","minecraft:apple",2));
+            config.quests.add(quest);
+            NpcEdits.link(config.dialogue.getFirst(),quest);
+            config.route.quest=quest.id;
+            tasks.migrate(config==first?issuer:recipient,config);
+        }
+        var q=tasks.get("quest");
+        var other=tasks.get("quest_2");
+        check(q.progressKey.equals(issuer+":quest") && other.progressKey.equals(recipient+":quest"),"Distinct legacy progress keys");
+        check(first.quests.isEmpty() && second.quests.isEmpty() && second.route.quest.equals(other.id)
+            && second.node("start").options.getFirst().gate.equals(other.id),"Legacy links redirected");
+        var handIn=new NpcConfig.Option();handIn.label="给你";
+        second.node("start").options.add(handIn);
+        q.recipient=recipient.toString();q.option=handIn.id;q.clean();
+        var data=new net.minecraft.nbt.CompoundTag();
+        tasks.save(data);
+        var loaded=new QuestCatalog();loaded.load(data);
+        q=loaded.get(q.id);
+        check(q.npcOnly && loaded.bound(recipient,handIn.id)==q && loaded.bound(issuer,handIn.id)==null
+            && q.canSubmit(recipient.toString(),handIn.id) && !q.canSubmit(recipient.toString(),"other"),"Strict hand-in binding");
+        var states=new net.minecraft.nbt.CompoundTag();
+        var progress=new net.minecraft.nbt.CompoundTag();
+        var owners=new net.minecraft.nbt.CompoundTag();
+        int[] bag={1};
+        var a=new QuestLogic(states,progress,issuer,first,k->bag[0]).global(loaded,owners,id->false);
+        var b=new QuestLogic(states,progress,recipient,second,k->bag[0]).global(loaded,owners,id->true);
+        states.putInt(recipient+":quest",2);
+        check(QuestCatalog.issuer(owners,other).equals(recipient) && a.state(other)==2 && a.state(q)==0,"Restore old completed quest");
+        check(a.accept(q) && !b.accept(q) && b.matches(q.id,2) && !b.complete(q,g->bag[0]-=g.count),"Shared acceptance with insufficient items");
+        bag[0]=2;
+        check(b.complete(q,g->bag[0]-=g.count) && bag[0]==0 && a.matches(q.id,8) && !a.complete(q,g->bag[0]--),"Cross-NPC hand-in exactly once");
+        check(QuestCatalog.issuer(owners,q).equals(issuer),"Correct issuer");
+        var follow=new NpcConfig.Quest();follow.id="next";
+        follow.goals.add(new NpcConfig.Goal("QUEST",q.id,1));
+        follow.goals.add(new NpcConfig.Goal("ADVANCEMENT","minecraft:story/root",1));
+        follow.goals.add(new NpcConfig.Goal("CRAFT","minecraft:stick",4));
+        var click=new NpcConfig.Goal("CLICK","minecraft:stone",2);
+        click.button="LEFT";click.held="minecraft:stick";click.seconds=1.25;click.point=new NpcConfig.Point();
+        click.point.x=-.2;click.point.z=3.8;
+        follow.goals.add(click);follow.clean();
+        check(click.point.x==-1 && click.point.z==3 && click.ticks()==25 && click.count==2,"Block and hold settings");
+        var key=click.key();click.button="RIGHT";
+        check(!click.key().equals(key),"Distinguish left and right clicks");
+        var pair=java.util.List.of(q,follow);
+        check(QuestCatalog.validDependencies(pair) && !QuestCatalog.validDependencies(java.util.List.of(follow)),"Prerequisites");
+        q.goals.add(new NpcConfig.Goal("QUEST","next",1));
+        check(!QuestCatalog.validDependencies(pair),"Prevent cycles");
+        q.goals.removeLast();
+        loaded.replace(pair);
+        b.accept(follow);
+        b.advance(follow,g->g.type.equals("CRAFT"),4);
+        b.advance(follow,g->g.type.equals("CLICK"));
+        check(b.inspect(follow).counts().equals(java.util.List.of(1,1,4,1)) && !b.inspect(follow).ready(),"Progress and previous advancement");
+        b.advance(follow,g->g.type.equals("CLICK"));
+        check(b.inspect(follow).ready() && !a.inspect(follow).ready(),"Check advancement at hand-in");
+        var editor=NpcConfig.fresh();editor.quests.addAll(pair);
+        NpcEdits.rename(editor,true,q.id,"renamed");
+        loaded.replace(editor.quests);
+        check(follow.goals.getFirst().target.equals("renamed") && b.inspect(follow).ready() && b.matches("renamed",8),"Stable IDs after rename");
+        var route=second.route;route.mode="QUEST";route.quest="renamed";route.stage="DONE";route.arrival="talk";route.idleB="lean_wall";
+        second.idle="idle,interact";second.idleSeconds=8;
+        var again=NpcConfig.parse(NpcConfig.JSON.toJson(second));
+        check(again.leashImmune && again.route.atB(b) && again.route.arrival.equals("talk") && again.route.idleB.equals("lean_wall")
+            && again.visual().idleSeconds()==8 && NpcConfig.sequence(again.idle).size()==2,"Leash defaults, route and idle clips");
+        check(NpcText.dialogue("你好@p，@p！","123").equals("你好123，123！")
+            && NpcText.dialogue("你好@p","Alex").equals("你好Alex"),"Player name per conversation");
+        String template="你好@p";
+        check(NpcText.dialogue(template,"123").equals("你好123") && template.equals("你好@p"),"Preserve dialogue template");
+        System.out.println("Global catalogue, migration, hand-in, dependency, block, route and player placeholder checks passed");
+    }
+
     private static void localFiles() throws Exception {
         var root=java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("."),"npc-assets-");
         try {
@@ -231,8 +359,8 @@ public class EditorChecks {
         check(o.quest.isEmpty() && o.action.equals("NONE"),"Clear binding");
         NpcEdits.deleteNode(c,n);
         check(c.opening.equals(other.id) && other.options.getFirst().next.isBlank(),"Clear jump");
-        check(NpcPreset.values().length==10,"Preset count");
+        check(NpcPreset.values().length==12,"Preset count");
         for(var preset:NpcPreset.values()) testPreset(preset);
-        questChecks(); routeChecks(); localFiles();
+        questChecks(); globalChecks(); favorChecks(); routeChecks(); localFiles();
     }
 }
