@@ -1,0 +1,159 @@
+package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+
+import java.util.*;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.*;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+import net.neoforged.neoforge.network.PacketDistributor;
+
+final class RouteScreen extends Screen {
+    private static final String[] MODES={"OFF","PATROL","ROAM","QUEST"};
+    private static final String[] LABELS={"停留","定点巡逻","范围漫游","任务往返"};
+    private static final String[] STAGES={"ACTIVE","READY","INCOMPLETE","DONE"};
+    private static final String[] TRIGGERS={"接取后（含待交付）","达标待交付","已接取未达标","交付后常驻 B"};
+    final int entity;
+    private final RouteTool.Panel data;
+    private final NpcRoute r;
+    private int x,y,w,h,selected,scroll,per,taskPage;
+    private boolean picking,saving;
+    private String status="";
+    private final Set<String> invalid=new HashSet<>();
+    RouteScreen(int entity,RouteTool.Panel data) {
+        super(Component.literal("祈樱 · 寻路"));
+        this.entity=entity;this.data=data;r=data.route();selected=r.points.size()-1;
+    }
+    private Button button(int x,int y,int w,String text,Runnable fn) {
+        return addRenderableWidget(RpgUi.button(x,y,w,18,text,fn));
+    }
+    private void layout() {clearWidgets();setFocused(null);init();}
+    private void label(int x,int y,int w,String text) {
+        addRenderableOnly((g,mx,my,t)->g.drawString(font,font.plainSubstrByWidth(text,w),x,y+5,RpgUi.TEXT,false));
+    }
+    private void number(int l,int top,int width,String name,int value,int min,int max,java.util.function.IntConsumer set) {
+        int gap=font.width(name)+5;
+        label(l,top,gap,name);
+        var box=RpgUi.input(l+gap,top,width-gap,17,name);
+        box.setMaxLength(9);box.setValue(Integer.toString(value));
+        box.setResponder(text->{
+            try {
+                int i=Integer.parseInt(text);
+                if(i<min || i>max) throw new NumberFormatException();
+                set.accept(i);invalid.remove(name);box.setTextColor(RpgUi.IVORY);
+                if(invalid.isEmpty()) status="";
+            } catch(NumberFormatException ex) {
+                invalid.add(name);status=name+" 范围 "+min+" 至 "+max;box.setTextColor(0xffff7766);
+            }
+        });
+        addRenderableWidget(box);
+    }
+    private NpcRoute.Waypoint feet() {return new NpcRoute.Waypoint(minecraft.player.blockPosition());}
+    private void move(int delta) {
+        Collections.swap(r.points,selected,selected+delta);selected+=delta;layout();
+    }
+    private void append() {
+        r.points.add(feet());selected=r.points.size()-1;scroll=Math.max(0,selected-per+1);layout();
+    }
+    private void taskPicker() {
+        int limit=Math.max(1,(h-81)/21),pages=Math.max(1,(data.tasks().size()+limit-1)/limit);
+        taskPage=Math.clamp(taskPage,0,pages-1);
+        button(x+9,y+25,64,"‹ 返回",()->{picking=false;layout();});
+        label(x+81,y+25,w-160,"选择触发任务   "+(taskPage+1)+" / "+pages);
+        button(x+w-66,y+25,26,"‹",()->{taskPage--;layout();}).active=taskPage>0;
+        button(x+w-36,y+25,26,"›",()->{taskPage++;layout();}).active=taskPage+1<pages;
+        for(int i=0;i<limit && taskPage*limit+i<data.tasks().size();i++) {
+            var task=data.tasks().get(taskPage*limit+i);
+            button(x+10,y+49+i*21,w-20,(task.id().equals(r.quest)?"◆ ":"")+task.title()+" · "+task.id(),
+                ()->{r.quest=task.id();picking=false;layout();});
+        }
+        if(data.tasks().isEmpty()) label(x+12,y+50,w-24,"请先用 NPC 编辑器创建任务并保存。");
+    }
+    @Override protected void init() {
+        w=Math.min(530,width-12);h=Math.min(335,height-10);x=(width-w)/2;y=(height-h)/2;
+        if(!invalid.isEmpty()) status="已还原无效坐标或数值";
+        invalid.clear();
+        if(picking) {taskPicker();return;}
+        for(int i=0;i<4;i++) {
+            int k=i,cell=(w-14)/4;
+            button(x+8+cell*i,y+23,cell-2,(MODES[i].equals(r.mode)?"◆ ":"")+LABELS[i],()->{r.mode=MODES[k];status="";layout();});
+        }
+        int top=y+46,bottom=y+h-36,left=x+8,lw=(w-19)*42/100,right=left+lw+4,rw=w-lw-20;
+        boolean wander=r.mode.equals("ROAM");
+        per=Math.max(1,(bottom-top-45)/20);
+        selected=Math.clamp(selected,0,r.points.size()-1);
+        scroll=Math.clamp(scroll,0,Math.max(0,r.points.size()-per));
+        addRenderableOnly((g,mx,my,t)->{
+            RpgUi.panel(g,left,top,lw,bottom-top);RpgUi.panel(g,right,top,rw,bottom-top);
+            RpgUi.section(g,left,top,lw,"路点  "+r.points.size()+"/32");
+            RpgUi.section(g,right,top,rw,"编辑路点  "+(selected+1));
+        });
+        button(left+lw-45,top+1,19,"↑",()->{scroll-=per;layout();}).active=scroll>0;
+        button(left+lw-23,top+1,19,"↓",()->{scroll+=per;layout();}).active=scroll+per<r.points.size();
+        for(int i=scroll;i<Math.min(scroll+per,r.points.size());i++) {
+            int j=i;
+            String tag=i==0?"A":i==r.points.size()-1?"B":Integer.toString(i+1);
+            button(left+4,top+23+(i-scroll)*20,lw-8,(i==selected?"◆ ":"")+tag+"  "+r.points.get(i).label(),()->{selected=j;layout();});
+        }
+        button(left+4,bottom-21,lw-8,"＋ 加入脚下位置",this::append).active=r.points.size()<NpcRoute.MAX;
+        int l=right+5,b=rw-10;
+        int row=top+24,half=b/2;
+        var point=r.points.get(selected);
+        number(l,row,b/3-2,"X",point.x(),-29999983,29999983,i->{var a=r.points.get(selected);r.points.set(selected,new NpcRoute.Waypoint(i,a.y(),a.z()));});
+        number(l+b/3,row,b/3-2,"Y",point.y(),-2048,2048,i->{var a=r.points.get(selected);r.points.set(selected,new NpcRoute.Waypoint(a.x(),i,a.z()));});
+        number(l+2*b/3,row,b/3,"Z",point.z(),-29999983,29999983,i->{var a=r.points.get(selected);r.points.set(selected,new NpcRoute.Waypoint(a.x(),a.y(),i));});
+        button(l,row+20,half-1,"用 NPC 位置",()->{r.points.set(selected,data.here());layout();});
+        button(l+half+1,row+20,half-1,"用脚下位置",()->{r.points.set(selected,feet());layout();});
+        button(l,row+40,b/3-1,"上移",()->move(-1)).active=selected>0;
+        button(l+b/3,row+40,b/3-1,"下移",()->move(1)).active=selected+1<r.points.size();
+        button(l+2*b/3,row+40,b/3,"删除",()->{r.points.remove(selected);layout();}).active=r.points.size()>1;
+        if(r.personal()) {
+            var task=data.tasks().stream().filter(q->q.id().equals(r.quest)).findFirst().orElse(null);
+            button(l,row+62,b,task==null?"选择触发任务 ›":"任务 · "+task.title(),()->{picking=true;layout();});
+            int k=Math.max(0,Arrays.asList(STAGES).indexOf(r.stage));
+            button(l,row+82,b,"出发 · "+TRIGGERS[k]+" ›",()->{r.stage=STAGES[(k+1)%STAGES.length];layout();});
+            if(row+119<bottom) label(l,row+102,b,"按玩家独立移动，条件失效时原路返回。");
+        } else if(r.enabled()) {
+            if(wander) number(l,row+62,b,"A 点半径（格）",r.radius,1,48,i->r.radius=i);
+            else button(l,row+62,b,r.loop?"循环 · B 到 A ›":"折返 · 原路返回 ›",()->{r.loop=!r.loop;layout();});
+            number(l,row+83,b,"停留时间（秒）",r.pause,0,300,i->r.pause=i);
+            if(row+119<bottom) label(l,row+103,b,wander?"以第一个路点为中心，随机选择落脚点。":"按左侧路点顺序行走。");
+        } else {
+            label(l,row+64,b,"停用路线，保留路点。");
+        }
+        int foot=y+h-25;
+        button(x+8,foot,Math.min(108,w/3),"继续取点",()->submit(true));
+        button(x+w-115,foot,54,"保存",()->submit(false)).active=!saving;
+        button(x+w-58,foot,50,"取消",this::onClose);
+    }
+    private void submit(boolean draft) {
+        if(saving || !invalid.isEmpty()) return;
+        if(!draft && r.enabled() && !r.mode.equals("ROAM") && r.points.size()<2) {status="至少需要 A、B 两个路点";return;}
+        if(!draft && r.personal() && r.quest.isEmpty()) {status="请先选择触发任务";return;}
+        PacketDistributor.sendToServer(new NpcNetwork.ToServer(draft?"routeClose":"route",entity,data.uuid(),data.revision(),NpcConfig.JSON.toJson(r)));
+        if(draft) {
+            minecraft.player.displayClientMessage(Component.literal("潜行右键方块追加路点，右键空气返回并保存"),true);
+            minecraft.setScreen(null);
+        } else {saving=true;status="正在保存…";}
+    }
+    void rejected(String key) {status=Component.translatable(key).getString();saving=false;}
+    @Override public void onClose() {
+        if(picking) {picking=false;layout();return;}
+        if(!saving) PacketDistributor.sendToServer(new NpcNetwork.ToServer("routeClose",entity,data.uuid(),data.revision(),""));
+        super.onClose();
+    }
+    @Override public boolean isPauseScreen() {return false;}
+    @Override public boolean mouseScrolled(double mx,double my,double dx,double dy) {
+        if(picking) taskPage+=dy<0?1:-1;
+        else scroll+=dy<0?1:-1;
+        layout();return true;
+    }
+    @Override public void renderBackground(GuiGraphics g,int mx,int my,float t) {
+        RpgUi.desk(g,width,height);RpgUi.frame(g,x,y,w,h);
+        RpgUi.art(g,"seal",x+7,y+4,16,16,16,16);
+        g.drawString(font,font.plainSubstrByWidth("寻路  ·  "+data.name(),w-38),x+27,y+8,RpgUi.GOLD,false);
+        String hint=status.isBlank()?"潜行右键取点":status;
+        int space=w-139-Math.min(108,w/3);
+        RpgUi.center(g,font.plainSubstrByWidth(hint,space),x+Math.min(108,w/3)+14+space/2,y+h-20,status.isBlank()?RpgUi.MINT:0xff8e221b);
+        if(font.width(hint)>space && my>=y+h-34) setTooltipForNextRenderPass(Component.literal(hint));
+    }
+}

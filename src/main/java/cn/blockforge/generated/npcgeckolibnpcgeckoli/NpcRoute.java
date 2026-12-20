@@ -1,0 +1,56 @@
+package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+
+import java.util.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+
+/** World coordinates are the blocks occupied by the NPC's feet. */
+final class NpcRoute {
+    static final int MAX=32;
+    String mode="OFF", quest="", stage="ACTIVE", dimension="";
+    int radius=6, pause=2;
+    boolean loop;
+    List<Waypoint> points=new ArrayList<>();
+
+    record Waypoint(int x,int y,int z) {
+        Waypoint(BlockPos p) {this(p.getX(),p.getY(),p.getZ());}
+        BlockPos pos() {return new BlockPos(x,y,z);}
+        String label() {return x+"   "+y+"   "+z;}
+    }
+    boolean personal() {return mode.equals("QUEST");}
+    boolean enabled() {return !mode.equals("OFF");}
+    boolean atB(QuestLogic book) {
+        return personal() && book.matches(quest,switch(stage) {
+            case "READY" -> 4;
+            case "INCOMPLETE" -> 2;
+            case "DONE" -> 8;
+            default -> 6;
+        });
+    }
+    void clean() {
+        mode=NpcConfig.oneOf(mode,"OFF","PATROL","ROAM","QUEST");
+        stage=NpcConfig.oneOf(stage,"ACTIVE","READY","INCOMPLETE","DONE");
+        dimension=NpcConfig.id(dimension);quest=NpcConfig.key(quest);
+        radius=Math.clamp(radius,1,48);pause=Math.clamp(pause,0,300);
+        points=NpcConfig.list(points,MAX,w->{});
+    }
+    String validate(NpcConfig c,ServerLevel level) {
+        if(!enabled()) return null;
+        if(!level.dimension().location().toString().equals(dimension)) return "qiying.route_dimension";
+        if(personal() && c.quest(quest)==null) return "qiying.bad_quest";
+        if(points.size()<(mode.equals("ROAM")?1:2)) return "qiying.route_short";
+        for(var p:points) {
+            if(p.y<level.getMinBuildHeight() || p.y>=level.getMaxBuildHeight()-1
+                || Math.abs((long)p.x)>=29999984 || Math.abs((long)p.z)>=29999984
+                || !level.getWorldBorder().isWithinBounds(p.pos())) return "qiying.bad_position";
+        }
+        if(personal()) {
+            // Keep the route editable at the placement site. A blocked start can
+            // otherwise leave an invisible source with no reachable personal NPC.
+            var a=points.getFirst().pos();
+            if(level.hasChunkAt(a) && !level.noCollision(new net.minecraft.world.phys.AABB(
+                a.getX()+.2,a.getY(),a.getZ()+.2,a.getX()+.8,a.getY()+1.8,a.getZ()+.8))) return "qiying.route_blocked";
+        }
+        return null;
+    }
+}

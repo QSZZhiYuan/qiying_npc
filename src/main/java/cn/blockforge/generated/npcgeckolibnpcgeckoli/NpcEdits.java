@@ -1,0 +1,112 @@
+package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Keep references inside the edited NPC consistent before it reaches the server. */
+final class NpcEdits {
+    private NpcEdits() {}
+
+    private static void changeGate(NpcConfig.Line line,String old,String id) {
+        for(int i=line.conditionCount()-1;i>=0;i--) if(line.condition(i).gate.equals(old)) {
+            if(id==null) line.removeGate(i);
+            else line.condition(i).gate=id;
+        }
+    }
+
+    static String rename(NpcConfig c, boolean task, String old, String id) {
+        if (id.isEmpty() || !NpcConfig.key(id).equals(id)) return "请使用小写字母、数字、点、横线或下划线";
+        if (old.equals(id)) return "";
+        if (task ? c.quest(id)!=null : c.node(id)!=null) return "此编号已使用";
+        if (task) {
+            c.quest(old).id=id;
+            if(c.route.quest.equals(old)) c.route.quest=id;
+            for(var n:c.dialogue) {
+                changeGate(n,old,id);
+                for(var o:n.options) changeGate(o,old,id);
+            }
+        }
+        else {
+            c.node(old).id=id;
+            if (old.equals(c.opening)) c.opening=id;
+        }
+        for (var n:c.dialogue) for (var o:n.options) {
+            if (task && old.equals(o.quest)) o.quest=id;
+            if (!task && old.equals(o.next)) o.next=id;
+        }
+        return "";
+    }
+
+    static void deleteNode(NpcConfig c, NpcConfig.Node target) {
+        c.dialogue.remove(target);
+        if (target.id.equals(c.opening)) c.opening=c.dialogue.isEmpty()?"":c.dialogue.getFirst().id;
+        for (var n:c.dialogue) for (var o:n.options) if (target.id.equals(o.next)) o.next="";
+    }
+
+    static void deleteQuest(NpcConfig c, NpcConfig.Quest target) {
+        c.quests.remove(target);
+        if(c.route.quest.equals(target.id)) {
+            c.route.quest="";
+            if(c.route.personal()) c.route.mode="OFF";
+        }
+        for(var n:c.dialogue) {
+            changeGate(n,target.id,null);
+            for(var o:n.options) changeGate(o,target.id,null);
+        }
+        for (var n:c.dialogue) for (var o:n.options) if (target.id.equals(o.quest)) {
+            o.action="NONE";
+            o.quest="";
+        }
+    }
+
+    static String link(NpcConfig.Node node, NpcConfig.Quest q) {
+        var additions=new ArrayList<NpcConfig.Option>();
+        for (String action:List.of("ACCEPT","COMPLETE")) {
+            if (node.options.stream().anyMatch(o->o.action.equals(action) && o.quest.equals(q.id))) continue;
+            var o=new NpcConfig.Option();
+            o.action=action;
+            o.quest=q.id;
+            o.gate=q.id;
+            o.when=action.equals("ACCEPT")?"NEW":"READY";
+            o.next=node.id;
+            o.label=(action.equals("ACCEPT")?"接取 · ":"提交 · ")+q.title;
+            additions.add(o);
+        }
+        if (node.options.size()+additions.size()>8) return "该段空位不足，请腾出 "+additions.size()+" 个位置";
+        if (additions.isEmpty()) return "该段已绑定接取和提交";
+        node.options.addAll(additions);
+        return "";
+    }
+
+    // Build the whole branch only when both the directory and the source have space.
+    static String hunt(NpcConfig config,NpcConfig.Node source,NpcConfig.Quest task) {
+        if(config.dialogue.size()>=24 || source.options.size()>5) return "需要一个空段落名额和三个选项空位";
+        if(source.options.stream().anyMatch(o->o.quest.equals(task.id) || java.util.stream.IntStream.range(0,o.conditionCount()).anyMatch(i->o.condition(i).gate.equals(task.id))))
+            return "该段已有此任务的选项，请选择其他段落";
+        if(!source.when.equals("ANY")) return "请选择不限制任务状态的段落";
+        var report=new NpcConfig.Node();
+        int i=1;
+        do {report.id="report"+i++;} while(config.node(report.id)!=null);
+        report.text="你杀掉那些怪物了吗？";
+        report.gate=task.id; report.when="ACTIVE";
+        if(task.goals.isEmpty()) {
+            task.goals.add(new NpcConfig.Goal("KILL","minecraft:zombie",1));
+            task.goals.add(new NpcConfig.Goal("KILL","minecraft:skeleton",2));
+            task.goals.add(new NpcConfig.Goal("STRUCTURE","#minecraft:village",1));
+        }
+        task.npcOnly=true;
+        config.dialogue.add(report);
+        branch(source,task,"接取 · "+task.title,"NEW","ACCEPT",source.id);
+        branch(source,task,"你杀掉那些怪物了吗？","ACTIVE","NONE",report.id);
+        branch(source,task,"交易","DONE","NONE","").trade=true;
+        branch(report,task,"还没有","INCOMPLETE","NONE","");
+        branch(report,task,"杀掉了","READY","COMPLETE",source.id);
+        return "";
+    }
+    private static NpcConfig.Option branch(NpcConfig.Node node,NpcConfig.Quest task,String text,String when,String action,String next) {
+        var o=new NpcConfig.Option();
+        o.label=text; o.when=when; o.gate=task.id; o.action=action; o.next=next;
+        if(!action.equals("NONE")) o.quest=task.id;
+        node.options.add(o); return o;
+    }
+}

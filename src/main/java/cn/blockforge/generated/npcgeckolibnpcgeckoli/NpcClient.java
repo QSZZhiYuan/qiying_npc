@@ -1,0 +1,256 @@
+package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.*;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.bus.api.SubscribeEvent;
+import software.bernie.geckolib.cache.GeckoLibCache;
+import software.bernie.geckolib.model.GeoModel;
+import software.bernie.geckolib.renderer.GeoEntityRenderer;
+import software.bernie.geckolib.renderer.layer.BlockAndItemGeoLayer;
+import software.bernie.geckolib.renderer.layer.ItemArmorGeoLayer;
+import software.bernie.geckolib.cache.object.GeoBone;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemDisplayContext;
+
+import java.util.List;
+import java.util.WeakHashMap;
+
+@EventBusSubscriber(modid = GeneratedMod.MOD_ID, value = Dist.CLIENT)
+public final class NpcClient {
+    static final ResourceLocation STEVE_GEO = GeneratedMod.id("geo/steve.geo.json"), STEVE_ANIM = GeneratedMod.id("animations/steve.animation.json");
+    static final ResourceLocation STEVE_TEX = ResourceLocation.withDefaultNamespace("textures/entity/player/wide/steve.png");
+    @SubscribeEvent public static void packs(net.neoforged.neoforge.event.AddPackFindersEvent e) { LocalPack.register(e); }
+    @SubscribeEvent public static void register(EntityRenderersEvent.RegisterRenderers e) {
+        e.registerEntityRenderer(GeneratedMod.NPC.get(), Renderer::new);
+        NpcNetwork.client = NpcClient::open;
+    }
+    static final net.minecraft.client.KeyMapping JOURNAL=new net.minecraft.client.KeyMapping("祈樱 · 任务日志",org.lwjgl.glfw.GLFW.GLFW_KEY_J,"key.categories.gameplay");
+    @SubscribeEvent public static void keys(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent e) { e.register(JOURNAL); }
+    @EventBusSubscriber(modid=GeneratedMod.MOD_ID,value=Dist.CLIENT)
+    static final class Inputs {
+        @SubscribeEvent public static void tick(net.neoforged.neoforge.client.event.ClientTickEvent.Post e) {
+            var mc=Minecraft.getInstance();
+            while(JOURNAL.consumeClick()) if(mc.screen==null && mc.player!=null) QuestScreen.request(false,0);
+        }
+    }
+    private static void animate(CustomNpc npc,String group) {
+        for(String name:NpcConfig.sequence(group)) {
+            if(name.startsWith("@")) { npc.enqueue(name,20); continue; }
+            if(npc.visual().appearance().equals("vanilla")) continue;
+            var id=animation(npc.visual()); var file=id==null?null:GeckoLibCache.getBakedAnimations().get(id);
+            var clip=file==null?null:file.animations().get(name);
+            if(clip!=null) npc.enqueue(name,Double.isFinite(clip.length()) && clip.length()>0?(int)Math.ceil(clip.length()):20);
+        }
+    }
+    static net.minecraft.client.resources.sounds.SimpleSoundInstance sound(String value) {
+        var id=ResourceLocation.tryParse(value);
+        var manager=Minecraft.getInstance().getSoundManager();
+        if(value.isBlank() || id==null || manager.getSoundEvent(id)==null) return null;
+        var instance=net.minecraft.client.resources.sounds.SimpleSoundInstance.forUI(net.minecraft.sounds.SoundEvent.createVariableRangeEvent(id),1,1);
+        manager.play(instance);
+        return instance;
+    }
+    private static void open(NpcNetwork.ToClient packet) {
+        var mc = Minecraft.getInstance();
+        switch (packet.kind()) {
+            case "motion" -> { if(mc.level!=null && mc.level.getEntity(packet.entity()) instanceof CustomNpc npc) animate(npc,packet.data()); }
+            case "journal" -> {
+                if(mc.screen==null || mc.screen instanceof QuestScreen)
+                    mc.setScreen(new QuestScreen(mc.screen,NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Journal.class)));
+            }
+            case "route" -> mc.setScreen(new RouteScreen(packet.entity(),NpcConfig.JSON.fromJson(packet.data(),RouteTool.Panel.class)));
+            case "routeSaved" -> {if(mc.screen instanceof RouteScreen s && s.entity==packet.entity()) mc.setScreen(null);}
+            case "edit" -> mc.setScreen(new NpcEditorScreen(packet.entity(),NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Editor.class)));
+            case "scene" -> {
+                var scene=NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Scene.class);
+                mc.setScreen(new NpcDialogueScreen(packet.entity(),scene)); sound(scene.sound());
+            }
+            case "sound" -> sound(NpcConfig.JSON.fromJson(packet.data(),String.class));
+            case "deleted" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity()) mc.setScreen(null); }
+            case "people","structures" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity())
+                s.targets(packet.kind(),List.of(NpcConfig.JSON.fromJson(packet.data(),String[].class))); }
+            case "saved" -> { if (mc.screen instanceof NpcEditorScreen s && s.entity == packet.entity()) s.saved(Integer.parseInt(packet.data())); }
+            case "rejected" -> {
+                String error=NpcConfig.JSON.fromJson(packet.data(),String.class);
+                if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity()) s.rejected(error);
+                if(mc.screen instanceof RouteScreen s && s.entity==packet.entity()) s.rejected(error);
+            }
+            case "close" -> { if (mc.screen instanceof NpcDialogueScreen) mc.setScreen(null); }
+        }
+    }
+    static ResourceLocation resolved(String explicit, String prefix, String extension) {
+        if (explicit == null || explicit.isBlank()) return null;
+        var id = ResourceLocation.tryParse(explicit); if (id == null) return null;
+        String p = id.getPath();
+        if (!p.startsWith(prefix)) p = prefix + p;
+        if (!p.endsWith(extension)) p += extension;
+        return ResourceLocation.fromNamespaceAndPath(id.getNamespace(),p);
+    }
+    static boolean hasGeo(NpcConfig.Visual v) {
+        var id = resolved(v.geometry(),"geo/",".geo.json"); return id != null && GeckoLibCache.getBakedModels().containsKey(id);
+    }
+    static ResourceLocation guessedAnimation(NpcConfig.Visual v) {
+        var geom = resolved(v.geometry(),"geo/",".geo.json");
+        if (geom == null) return STEVE_ANIM;
+        var path = geom.getPath();
+        return ResourceLocation.fromNamespaceAndPath(geom.getNamespace(),"animations/" + path.substring(4,path.length()-9)+".animation.json");
+    }
+    static ResourceLocation animation(NpcConfig.Visual v) {
+        if (!v.appearance().equals("geo") || !hasGeo(v)) return STEVE_ANIM;
+        return v.animation().isBlank() ? guessedAnimation(v) : resolved(v.animation(),"animations/",".animation.json");
+    }
+    static List<String> motions(NpcConfig.Visual v) {
+        if (v.appearance().equals("vanilla")) return List.of();
+        var id = animation(v); var clip = id == null ? null : GeckoLibCache.getBakedAnimations().get(id);
+        return clip == null ? List.of() : clip.animations().keySet().stream().sorted().toList();
+    }
+    static void associate(NpcConfig c, String geometry) {
+        var preset = NpcPreset.find(geometry);
+        if (preset != null) { preset.apply(c); return; }
+        c.geometry = geometry; c.appearance = "geo";
+        c.texture = VisualAssets.candidates(geometry,true,true).stream().findFirst().orElse("");
+        c.animation = VisualAssets.candidates(geometry,false,true).stream().findFirst().orElse("");
+        if (STEVE_GEO.toString().equals(geometry)) c.texture=STEVE_TEX.toString();
+        syncMotions(c);
+    }
+    static void syncMotions(NpcConfig c) {
+        var names = motions(c.visual());
+        c.idle = names.stream().filter(s -> s.toLowerCase(java.util.Locale.ROOT).contains("idle")).findFirst().orElse(names.isEmpty() ? "" : names.getFirst());
+        c.walk = names.stream().filter(s -> s.toLowerCase(java.util.Locale.ROOT).contains("walk")).findFirst().orElse(c.idle);
+    }
+    static final class Renderer extends GeoEntityRenderer<CustomNpc> {
+        private final WeakHashMap<CustomNpc, LivingEntity> actors = new WeakHashMap<>();
+        Renderer(EntityRendererProvider.Context ctx) {
+            super(ctx,new GeoModel<CustomNpc>() {
+                @Override public ResourceLocation getModelResource(CustomNpc n) {
+                    var v = n.visual(); return v.appearance().equals("geo") && hasGeo(v) ? resolved(v.geometry(),"geo/",".geo.json") : STEVE_GEO;
+                }
+                @Override public ResourceLocation getTextureResource(CustomNpc n) {
+                    var v = n.visual(); if (!v.appearance().equals("geo") || !hasGeo(v)) return STEVE_TEX;
+                    var loc = resolved(v.texture(),"textures/",".png");
+                    if (loc == null) {
+                        var g = getModelResource(n); var path = g.getPath();
+                        loc = ResourceLocation.fromNamespaceAndPath(g.getNamespace(),"textures/entity/"+path.substring(4,path.length()-9)+".png");
+                    }
+                    return Minecraft.getInstance().getResourceManager().getResource(loc).isPresent() ? loc : STEVE_TEX;
+                }
+                @Override public ResourceLocation getAnimationResource(CustomNpc n) { var a = animation(n.visual()); return a == null ? STEVE_ANIM : a; }
+            });
+            shadowRadius = .35f;
+            CustomNpc.canAnimate = (n, motion) -> {
+                var id = animation(n.visual()); var clips = id == null ? null : GeckoLibCache.getBakedAnimations().get(id);
+                return clips != null && clips.animations().containsKey(motion);
+            };
+            addRenderLayer(new BlockAndItemGeoLayer<CustomNpc>(this) {
+                @Override protected ItemStack getStackForBone(GeoBone bone, CustomNpc npc) {
+                    return switch (bone.getName()) { case "right_hand", "hand_right" -> npc.getMainHandItem(); case "left_hand", "hand_left" -> npc.getOffhandItem(); default -> null; };
+                }
+                @Override protected ItemDisplayContext getTransformTypeForStack(GeoBone bone, ItemStack stack, CustomNpc npc) {
+                    return bone.getName().contains("left") ? ItemDisplayContext.THIRD_PERSON_LEFT_HAND : ItemDisplayContext.THIRD_PERSON_RIGHT_HAND;
+                }
+            });
+            addRenderLayer(new ItemArmorGeoLayer<CustomNpc>(this) {
+                @Override protected EquipmentSlot getEquipmentSlotForBone(GeoBone b, ItemStack s, CustomNpc n) {
+                    return switch (b.getName()) { case "head" -> EquipmentSlot.HEAD; case "body", "left_arm", "right_arm" -> EquipmentSlot.CHEST; case "left_leg", "right_leg" -> EquipmentSlot.LEGS; case "left_boot", "right_boot" -> EquipmentSlot.FEET; default -> null; };
+                }
+                @Override protected ItemStack getArmorItemForBone(GeoBone b, CustomNpc n) { var s = getEquipmentSlotForBone(b,ItemStack.EMPTY,n); return s == null ? null : n.getItemBySlot(s); }
+                @Override protected net.minecraft.client.model.geom.ModelPart getModelPartForBone(GeoBone b, EquipmentSlot s, ItemStack i, CustomNpc n, net.minecraft.client.model.HumanoidModel<?> m) {
+                    return switch (b.getName()) { case "head" -> m.head; case "body" -> m.body; case "left_arm" -> m.leftArm; case "right_arm" -> m.rightArm; case "left_leg", "left_boot" -> m.leftLeg; case "right_leg", "right_boot" -> m.rightLeg; default -> null; };
+                }
+            });
+        }
+        private final WeakHashMap<CustomNpc,EntityType<?>> failed = new WeakHashMap<>();
+        @Override public void render(CustomNpc npc,float yaw,float tick,PoseStack pose,MultiBufferSource buffers,int light) {
+            float h=VisualAssets.size(npc.visual()).height();
+            pose.pushPose();
+            float wave=(float)Math.sin((npc.tickCount+tick)*.4);
+            if(npc.cue().equals("@bow")) pose.mulPose(com.mojang.math.Axis.YP.rotationDegrees(-yaw));
+            if(npc.cue().equals("@bow")) {
+                pose.mulPose(com.mojang.math.Axis.XP.rotationDegrees(-18-7*wave));
+                pose.mulPose(com.mojang.math.Axis.YP.rotationDegrees(yaw));
+            }
+            if(npc.cue().equals("@hop")) pose.translate(0,.23*Math.abs(wave),0);
+            try { h=drawBody(npc,yaw,tick,pose,buffers,light,h); } finally { pose.popPose(); }
+            var v=npc.visual();
+            if(npc.isPreview() || npc.isInvisible() || !Minecraft.renderNames() || entityRenderDispatcher.distanceToSqr(npc)>4096 || v.name().isEmpty() && v.title().isEmpty()) return;
+            // Occlude the entire badge by sight line, never individual glyphs by the wall behind it.
+            var mc=Minecraft.getInstance();
+            var camera=mc.gameRenderer.getMainCamera().getPosition();
+            var at=npc.getPosition(tick);
+            if(!clear(npc,camera,at.add(0,h*.82,0)) && !clear(npc,camera,at.add(0,h*.45,0))) return;
+            var font=mc.font;
+            int max=Math.max(font.width(v.name()),font.width(v.title()));
+            float scale=Math.clamp(3.15f/Math.max(1,max),.016f,.025f);
+            int wrap=(int)(3.15f/scale);
+            var name=font.split(net.minecraft.network.chat.Component.literal(v.name()),wrap);
+            var title=font.split(net.minecraft.network.chat.Component.literal(v.title()),wrap);
+            pose.pushPose();
+            pose.translate(0,h+.40+v.offset(),0);
+            pose.mulPose(entityRenderDispatcher.cameraOrientation());pose.scale(scale,-scale,scale);
+            int y=0;
+            if(!v.title().isEmpty()) y=lines(title,y,0xffc2f1f2,pose,buffers);
+            if(!v.name().isEmpty()) lines(name,y,0xffffe2a3,pose,buffers);
+            pose.popPose();
+        }
+        private boolean clear(CustomNpc npc,net.minecraft.world.phys.Vec3 from,net.minecraft.world.phys.Vec3 to) {
+            return npc.level().clip(new net.minecraft.world.level.ClipContext(from,to,
+                net.minecraft.world.level.ClipContext.Block.VISUAL,net.minecraft.world.level.ClipContext.Fluid.NONE,npc))
+                .getType()==net.minecraft.world.phys.HitResult.Type.MISS;
+        }
+        private int lines(List<net.minecraft.util.FormattedCharSequence> rows,int y,int color,PoseStack pose,MultiBufferSource buffers) {
+            var font=Minecraft.getInstance().font;
+            for(var text:rows.reversed()) {
+                int light=net.minecraft.client.renderer.LightTexture.FULL_BRIGHT;
+                float half=font.width(text)/2f;
+                var matrix=pose.last().pose();
+                // In a no-depth pass the font background would be drawn OVER its own glyphs.
+                var bg=buffers.getBuffer(net.minecraft.client.renderer.RenderType.textBackgroundSeeThrough());
+                bg.addVertex(matrix,-half-2,y-1,0).setColor(0x880e1019).setLight(light);
+                bg.addVertex(matrix,-half-2,y+10,0).setColor(0x880e1019).setLight(light);
+                bg.addVertex(matrix,half+2,y+10,0).setColor(0x880e1019).setLight(light);
+                bg.addVertex(matrix,half+2,y-1,0).setColor(0x880e1019).setLight(light);
+                font.drawInBatch(text,-half,y,color,true,matrix,buffers,net.minecraft.client.gui.Font.DisplayMode.SEE_THROUGH,0,light);
+                y-=font.lineHeight+3;
+            }
+            return y;
+        }
+        private float drawBody(CustomNpc npc,float yaw,float tick,PoseStack pose,MultiBufferSource buffers,int light,float height) {
+            if (npc.visual().appearance().equals("vanilla")) {
+                var id = ResourceLocation.tryParse(npc.visual().vanilla());
+                var type = id == null ? null : BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
+                var actor = actors.get(npc);
+                if (type != null && failed.get(npc)!=type && (actor == null || actor.getType() != type) && VisualAssets.living(type)) {
+                    try {
+                        if (type.create(npc.level()) instanceof LivingEntity living && !(living instanceof CustomNpc) && Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(living)!=null) {
+                            actor = living; actor.setCustomName(null); actor.setCustomNameVisible(false); actors.put(npc,living); failed.remove(npc);
+                        } else failed.put(npc,type);
+                    } catch(RuntimeException ex) { failed.put(npc,type); }
+                }
+                if (actor != null && actor.getType() == type) {
+                    actor.setPos(npc.position()); actor.tickCount = npc.tickCount; actor.yBodyRot = npc.yBodyRot; actor.yBodyRotO = npc.yBodyRotO;
+                    actor.yHeadRot = npc.yHeadRot; actor.yHeadRotO = npc.yHeadRotO; actor.setXRot(npc.getXRot()); actor.xRotO = npc.xRotO;
+                    actor.setYRot(npc.getYRot()); actor.yRotO = npc.yRotO; actor.setPose(npc.getPose()); actor.deathTime = npc.deathTime; actor.hurtTime = npc.hurtTime;
+                    actor.swinging = npc.swinging; actor.attackAnim = npc.attackAnim; actor.oAttackAnim = npc.oAttackAnim;
+                    actor.setDeltaMovement(npc.getDeltaMovement()); actor.setOnGround(npc.onGround());
+                    actor.walkAnimation.update(npc.cue().equals("@walk") || npc.isPreview() && npc.previewAnimation.equals("walk") ? .6f : npc.walkAnimation.speed(),.5f);
+                    for (var s : List.of(EquipmentSlot.HEAD,EquipmentSlot.CHEST,EquipmentSlot.LEGS,EquipmentSlot.FEET,EquipmentSlot.MAINHAND,EquipmentSlot.OFFHAND)) {
+                        var stack = npc.getItemBySlot(s); if (!ItemStack.matches(stack,actor.getItemBySlot(s))) actor.setItemSlot(s,stack.copy());
+                    }
+                    Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(actor).render(actor,yaw,tick,pose,buffers,light);
+                    return actor.getBbHeight();
+                }
+            }
+            if (GeckoLibCache.getBakedModels().containsKey(STEVE_GEO)) super.render(npc,yaw,tick,pose,buffers,light);
+            return height;
+        }
+        @Override public boolean shouldShowName(CustomNpc npc) { return false; }
+    }
+}

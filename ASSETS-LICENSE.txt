@@ -1,0 +1,11 @@
+All Rights Reserved (ARR)
+
+Copyright (c) 2026 QSZ_ZhiYuan and respective rights holders.
+
+All files under src/main/resources/assets/ (assets/ in the distributed JAR)
+are excluded from the MIT license. All rights are reserved by their respective
+rights holders. Public access to these files grants no license to reuse,
+modify or redistribute them. Contact the respective rights holder for permission.
+
+美术资源及 assets 目录下的全部文件均保留所有权利，不适用代码的 MIT 许可。
+如需复用、修改或再分发，请联系相应权利人获得授权。

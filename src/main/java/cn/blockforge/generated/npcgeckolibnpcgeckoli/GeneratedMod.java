@@ -1,0 +1,72 @@
+package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.context.UseOnContext;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent;
+import net.neoforged.neoforge.registries.DeferredHolder;
+import net.neoforged.neoforge.registries.DeferredItem;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+@Mod(GeneratedMod.MOD_ID)
+public final class GeneratedMod {
+    static final String LEGACY="npc_geckolib_npc_geckoli";
+    public static final String MOD_ID = "qiying_npc";
+    public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(MOD_ID);
+    public static final DeferredRegister<EntityType<?>> ENTITIES = DeferredRegister.create(Registries.ENTITY_TYPE, MOD_ID);
+    public static final DeferredHolder<EntityType<?>, EntityType<CustomNpc>> NPC = ENTITIES.register("npc", () ->
+        EntityType.Builder.<CustomNpc>of(CustomNpc::new, MobCategory.MISC).sized(.6f, 1.8f).eyeHeight(1.62f).clientTrackingRange(10).build(MOD_ID + ":npc"));
+    public static final DeferredItem<Item> EDITOR = ITEMS.register("npc_editor", () -> new EditorItem(new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<Item> ROUTER = ITEMS.register("npc_pathfinder", RouteTool::new);
+    public static ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath(MOD_ID, path); }
+    public GeneratedMod(IEventBus modBus) {
+        ITEMS.addAlias(ResourceLocation.fromNamespaceAndPath(LEGACY,"npc_editor"),id("npc_editor"));
+        ENTITIES.addAlias(ResourceLocation.fromNamespaceAndPath(LEGACY,"npc"),id("npc"));
+        ITEMS.register(modBus); ENTITIES.register(modBus);
+        modBus.addListener((EntityAttributeCreationEvent e) -> e.put(NPC.get(), CustomNpc.attributes().build()));
+        modBus.addListener((BuildCreativeModeTabContentsEvent e) -> { if (e.getTabKey().equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {e.accept(EDITOR);e.accept(ROUTER);} });
+        modBus.addListener(NpcNetwork::register);
+        NeoForge.EVENT_BUS.addListener(NpcWorld::tick);
+        NeoForge.EVENT_BUS.addListener(RouteActors::projectile);
+        NeoForge.EVENT_BUS.addListener(RouteActors::leave);
+        NeoForge.EVENT_BUS.addListener(NpcWorld::join);
+        NeoForge.EVENT_BUS.addListener(PlayerTrades::tick);
+        NeoForge.EVENT_BUS.addListener(QuestEvents::tick);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST,QuestEvents::kill);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST,CustomNpc::creatureDamage);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST,
+            (net.neoforged.neoforge.event.entity.player.AttackEntityEvent event)->{
+                if(event.getTarget() instanceof CustomNpc npc && !npc.level().isClientSide
+                    && npc.protectedFrom(event.getEntity())) event.setCanceled(true);
+            });
+    }
+
+    static final class EditorItem extends Item {
+        EditorItem(Properties properties) { super(properties); }
+        @Override public InteractionResult useOn(UseOnContext context) {
+            if (context.getPlayer() == null) return InteractionResult.PASS;
+            if (context.getLevel().isClientSide) return InteractionResult.SUCCESS;
+            if (!(context.getPlayer() instanceof ServerPlayer player)) return InteractionResult.PASS;
+            if (!player.hasPermissions(2)) { player.displayClientMessage(net.minecraft.network.chat.Component.translatable("qiying.no_permission"), true); return InteractionResult.FAIL; }
+            BlockPos pos = context.getClickedPos().relative(context.getClickedFace());
+            var npc = NPC.get().create(context.getLevel());
+            if (npc == null) return InteractionResult.FAIL;
+            npc.moveTo(pos.getX()+.5, pos.getY(), pos.getZ()+.5, player.getYRot()+180, 0);
+            if (!context.getLevel().noCollision(npc) || !context.getLevel().addFreshEntity(npc)) return InteractionResult.FAIL;
+            npc.anchor = pos.immutable();
+            NpcNetwork.openEditor(player, npc);
+            return InteractionResult.CONSUME;
+        }
+    }
+}
