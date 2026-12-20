@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.registries.BuiltInRegistries;

@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.inventory.MerchantMenu;

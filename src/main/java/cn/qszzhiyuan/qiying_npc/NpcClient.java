@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
@@ -23,18 +23,18 @@ import net.minecraft.world.item.ItemDisplayContext;
 import java.util.List;
 import java.util.WeakHashMap;
 
-@EventBusSubscriber(modid = GeneratedMod.MOD_ID, value = Dist.CLIENT)
+@EventBusSubscriber(modid = QiyingNpc.MOD_ID, value = Dist.CLIENT)
 public final class NpcClient {
-    static final ResourceLocation STEVE_GEO = GeneratedMod.id("geo/steve.geo.json"), STEVE_ANIM = GeneratedMod.id("animations/steve.animation.json");
+    static final ResourceLocation STEVE_GEO = QiyingNpc.id("geo/steve.geo.json"), STEVE_ANIM = QiyingNpc.id("animations/steve.animation.json");
     static final ResourceLocation STEVE_TEX = ResourceLocation.withDefaultNamespace("textures/entity/player/wide/steve.png");
     @SubscribeEvent public static void packs(net.neoforged.neoforge.event.AddPackFindersEvent e) { LocalPack.register(e); }
     @SubscribeEvent public static void register(EntityRenderersEvent.RegisterRenderers e) {
-        e.registerEntityRenderer(GeneratedMod.NPC.get(), Renderer::new);
+        e.registerEntityRenderer(QiyingNpc.NPC.get(), Renderer::new);
         NpcNetwork.client = NpcClient::open;
     }
     static final net.minecraft.client.KeyMapping JOURNAL=new net.minecraft.client.KeyMapping("祈樱 · 任务日志",org.lwjgl.glfw.GLFW.GLFW_KEY_J,"key.categories.gameplay");
     @SubscribeEvent public static void keys(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent e) { e.register(JOURNAL); }
-    @EventBusSubscriber(modid=GeneratedMod.MOD_ID,value=Dist.CLIENT)
+    @EventBusSubscriber(modid=QiyingNpc.MOD_ID,value=Dist.CLIENT)
     static final class Inputs {
         @SubscribeEvent public static void tick(net.neoforged.neoforge.client.event.ClientTickEvent.Post e) {
             var mc=Minecraft.getInstance();

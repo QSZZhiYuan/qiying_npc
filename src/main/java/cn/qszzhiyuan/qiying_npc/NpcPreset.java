@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 /** A preset fills the ordinary GeckoLib fields, so saves need no extra format. */
 enum NpcPreset {
@@ -17,7 +17,7 @@ enum NpcPreset {
 
     NpcPreset(String name, String file) {
         this.name = name;
-        String prefix = GeneratedMod.MOD_ID + ":";
+        String prefix = QiyingNpc.MOD_ID + ":";
         portrait = "textures/gui/presets/" + file + ".png";
         geometry = prefix + "geo/presets/" + file + ".geo.json";
         texture = prefix + "textures/entity/presets/" + file + ".png";

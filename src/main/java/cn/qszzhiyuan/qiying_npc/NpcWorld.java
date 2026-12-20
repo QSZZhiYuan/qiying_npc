@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -231,7 +231,7 @@ final class NpcWorld extends SavedData {
         }
     }
     private static boolean spawn(ServerLevel level, Entry e, UUID profile, UUID id, BlockPos pos, boolean natural) {
-        var npc = GeneratedMod.NPC.get().create(level); if (npc == null) return false;
+        var npc = QiyingNpc.NPC.get().create(level); if (npc == null) return false;
         npc.setUUID(id); npc.profile = profile; npc.revision = e.revision; npc.anchor = pos.immutable(); npc.naturalInstance = natural;
         npc.configure(e.config,true,true); npc.moveTo(pos.getX()+.5,pos.getY(),pos.getZ()+.5,level.random.nextFloat()*360,0);
         return level.getWorldBorder().isWithinBounds(pos) && level.noCollision(npc) && level.addFreshEntity(npc);

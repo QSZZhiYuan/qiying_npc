@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import java.util.*;
 import net.minecraft.core.BlockPos;
@@ -118,7 +118,7 @@ final class RouteActors {
                     if(!nearby(p,pos) || !level.isPositionEntityTicking(pos)) continue;
                     resume=false;
                 }
-                var n=GeneratedMod.NPC.get().create(level);
+                var n=QiyingNpc.NPC.get().create(level);
                 if(n==null) continue;
                 n.owner=p.getUUID();n.profile=id;n.revision=world.version(id);n.goingToB=toB;
                 n.anchor=r.points.getFirst().pos();

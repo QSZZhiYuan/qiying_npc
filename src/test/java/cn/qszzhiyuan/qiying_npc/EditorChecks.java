@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import com.google.gson.JsonParser;
 import java.io.InputStreamReader;
@@ -31,7 +31,7 @@ public class EditorChecks {
         try(var geo=new InputStreamReader(resource(copy.geometry),StandardCharsets.UTF_8);
             var clip=new InputStreamReader(resource(copy.animation),StandardCharsets.UTF_8);
             var png=resource(copy.texture);
-            var icon=resource(GeneratedMod.MOD_ID+":"+preset.portrait)) {
+            var icon=resource(QiyingNpc.MOD_ID+":"+preset.portrait)) {
             var gson=KeyFramesAdapter.GEO_GSON;
             var model=gson.fromJson(geo,Model.class);
             var baked=new BakedModelFactory.Builtin().constructGeoModel(GeometryTree.fromModel(model));
@@ -166,6 +166,11 @@ public class EditorChecks {
             """);
         check(legacy.geometry.equals("qiying_npc:geo/steve.geo.json") && legacy.dialogue.getFirst().mask()==6
             && !legacy.route.enabled() && legacy.protection.equals("NORMAL"),"Namespace and old condition");
+        check(NpcConfig.id("  " + LegacyIds.NAMESPACE + ":textures/guard.png ").equals("qiying_npc:textures/guard.png"),
+            "Old texture namespace");
+        String unrelated = LegacyIds.NAMESPACE + "_custom:geo/guard.geo.json";
+        check(NpcConfig.id(unrelated).equals(unrelated) && NpcConfig.id("minecraft:apple").equals("minecraft:apple")
+            && NpcConfig.id(null).isEmpty() && NpcConfig.id(" ").isEmpty(), "Keep unrelated namespaces and empty IDs");
         System.out.println("Route, multiple states, AND/OR, protection and old namespace passed");
     }
     private static void localFiles() throws Exception {

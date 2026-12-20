@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import com.google.gson.JsonParser;
 import com.mojang.logging.LogUtils;

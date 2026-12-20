@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -358,11 +358,11 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     @Override protected InteractionResult mobInteract(Player p, InteractionHand hand) {
         if(!visibleTo(p)) return InteractionResult.FAIL;
         if (hand != InteractionHand.MAIN_HAND) return InteractionResult.PASS;
-        if(p.getItemInHand(hand).is(GeneratedMod.ROUTER.get())) {
+        if(p.getItemInHand(hand).is(QiyingNpc.ROUTER.get())) {
             if(p instanceof ServerPlayer sp) RouteTool.open(sp,this,null);
             return InteractionResult.sidedSuccess(level().isClientSide);
         }
-        boolean edit = p.getItemInHand(hand).is(GeneratedMod.EDITOR.get());
+        boolean edit = p.getItemInHand(hand).is(QiyingNpc.EDITOR.get());
         if (!edit && !p.getItemInHand(hand).isEmpty()) return InteractionResult.PASS;
         if (p instanceof ServerPlayer sp) {
             if (edit && p.hasPermissions(2)) NpcNetwork.openEditor(sp, this);

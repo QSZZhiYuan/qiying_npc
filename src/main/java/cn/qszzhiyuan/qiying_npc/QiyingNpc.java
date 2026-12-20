@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -19,9 +19,8 @@ import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
-@Mod(GeneratedMod.MOD_ID)
-public final class GeneratedMod {
-    static final String LEGACY="npc_geckolib_npc_geckoli";
+@Mod(QiyingNpc.MOD_ID)
+public final class QiyingNpc {
     public static final String MOD_ID = "qiying_npc";
     public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(MOD_ID);
     public static final DeferredRegister<EntityType<?>> ENTITIES = DeferredRegister.create(Registries.ENTITY_TYPE, MOD_ID);
@@ -30,9 +29,8 @@ public final class GeneratedMod {
     public static final DeferredItem<Item> EDITOR = ITEMS.register("npc_editor", () -> new EditorItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> ROUTER = ITEMS.register("npc_pathfinder", RouteTool::new);
     public static ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath(MOD_ID, path); }
-    public GeneratedMod(IEventBus modBus) {
-        ITEMS.addAlias(ResourceLocation.fromNamespaceAndPath(LEGACY,"npc_editor"),id("npc_editor"));
-        ENTITIES.addAlias(ResourceLocation.fromNamespaceAndPath(LEGACY,"npc"),id("npc"));
+    public QiyingNpc(IEventBus modBus) {
+        LegacyIds.registerAliases();
         ITEMS.register(modBus); ENTITIES.register(modBus);
         modBus.addListener((EntityAttributeCreationEvent e) -> e.put(NPC.get(), CustomNpc.attributes().build()));
         modBus.addListener((BuildCreativeModeTabContentsEvent e) -> { if (e.getTabKey().equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {e.accept(EDITOR);e.accept(ROUTER);} });

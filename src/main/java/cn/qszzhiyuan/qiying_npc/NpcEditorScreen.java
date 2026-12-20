@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.*;
@@ -96,7 +96,7 @@ final class NpcEditorScreen extends Screen {
     private void preview(int xx,int rr) {
         int bottom=height-33;
         addRenderableOnly((g,mx,my,t)->{
-            if(dummy==null && minecraft.level!=null) dummy=GeneratedMod.NPC.get().create(minecraft.level);
+            if(dummy==null && minecraft.level!=null) dummy=QiyingNpc.NPC.get().create(minecraft.level);
             if(dummy==null) return;
             var v=fitting==null?c:fitting;
             RpgUi.panel(g,xx,y+39,rr-xx,bottom-y-39);
@@ -189,7 +189,7 @@ final class NpcEditorScreen extends Screen {
             String caption=cellW<112?preset.name.replace("长耳精灵 · ","精灵").replace("机械师 · 奥托","机械师").replace("厨师 · 马可","厨师"):preset.name;
             var tile=addRenderableWidget(RpgUi.portrait(px,py,cellW-gap,cellH-3,
                 (preset.geometry.equals(candidate)?"◆ ":"")+caption,()->tryModel(preset.geometry),
-                GeneratedMod.id(preset.portrait)));
+                QiyingNpc.id(preset.portrait)));
             tile.setTooltip(Tooltip.create(Component.literal(preset.name)));
         }
         preview(x+gw+4,x+w-2);

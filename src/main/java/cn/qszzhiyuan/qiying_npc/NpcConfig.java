@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import com.google.gson.Gson;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -255,8 +255,11 @@ public final class NpcConfig {
     }
     public static String text(String s, int max) { return s == null ? "" : s.substring(0, Math.min(s.length(), max)); }
     public static String key(String s) { return text(s, 48).trim().toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_.-]", ""); }
-    public static String id(String s) { if(s!=null && s.startsWith(GeneratedMod.LEGACY+":")) s=GeneratedMod.MOD_ID+s.substring(GeneratedMod.LEGACY.length());
-        return text(s, 220).isBlank() ? "" : Objects.toString(ResourceLocation.tryParse(text(s, 220).trim()), ""); }
+    public static String id(String s) {
+        if (s == null || s.isBlank()) return "";
+        String value = text(LegacyIds.migrate(s.trim()), 220);
+        return Objects.toString(ResourceLocation.tryParse(value), "");
+    }
     public static String oneOf(String s, String... allowed) { for (String a : allowed) if (a.equals(s)) return a; return allowed[0]; }
     public static int limit(int v, int min, int max) { return Math.max(min, Math.min(max, v)); }
     public static double bound(double v, double fallback, double min, double max) { return Double.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback; }

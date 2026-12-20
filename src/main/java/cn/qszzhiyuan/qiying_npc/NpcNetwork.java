@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -17,14 +17,14 @@ public final class NpcNetwork {
     // Journal pages include objective labels for up to six separate profiles.
     private static final int MAX_PANEL=192_000;
     public record ToClient(String kind, int entity, String data) implements CustomPacketPayload {
-        static final Type<ToClient> TYPE = new Type<>(GeneratedMod.id("panel"));
+        static final Type<ToClient> TYPE = new Type<>(QiyingNpc.id("panel"));
         static final StreamCodec<RegistryFriendlyByteBuf, ToClient> CODEC = StreamCodec.of(
             (b,v) -> { b.writeUtf(v.kind,12); b.writeVarInt(v.entity); b.writeUtf(v.data,MAX_PANEL); },
             b -> new ToClient(b.readUtf(12),b.readVarInt(),b.readUtf(MAX_PANEL)));
         @Override public Type<ToClient> type() { return TYPE; }
     }
     public record ToServer(String kind, int entity, UUID uuid, int number, String data) implements CustomPacketPayload {
-        static final Type<ToServer> TYPE = new Type<>(GeneratedMod.id("action"));
+        static final Type<ToServer> TYPE = new Type<>(QiyingNpc.id("action"));
         static final StreamCodec<RegistryFriendlyByteBuf, ToServer> CODEC = StreamCodec.of(
             (b,v) -> { b.writeUtf(v.kind,12); b.writeVarInt(v.entity); b.writeUUID(v.uuid); b.writeVarInt(v.number); b.writeUtf(v.data,NpcConfig.MAX_JSON); },
             b -> new ToServer(b.readUtf(12),b.readVarInt(),b.readUUID(),b.readVarInt(),b.readUtf(NpcConfig.MAX_JSON)));

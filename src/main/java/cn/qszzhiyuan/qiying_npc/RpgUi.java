@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
@@ -18,7 +18,7 @@ final class RpgUi {
         g.drawString(font,text,x-font.width(text)/2,y,color,false);
     }
     static void art(GuiGraphics g,String name,int x,int y,int w,int h,int sw,int sh) {
-        g.blit(GeneratedMod.id("textures/gui/"+name+".png"),x,y,w,h,0f,0f,sw,sh,sw,sh);
+        g.blit(QiyingNpc.id("textures/gui/"+name+".png"),x,y,w,h,0f,0f,sw,sh,sw,sh);
     }
     private static void stud(GuiGraphics g,int x,int y) {
         g.fill(x-2,y-1,x+3,y+2,INK); g.fill(x-1,y-2,x+2,y+3,INK);
@@ -83,7 +83,7 @@ final class RpgUi {
         };
     }
     private static void paper(GuiGraphics g,int x,int y,int w,int h) {
-        var id=GeneratedMod.id("textures/gui/parchment.png");
+        var id=QiyingNpc.id("textures/gui/parchment.png");
         for(int i=0;i<w;i+=256) for(int j=0;j<h;j+=256)
             g.blit(id,x+i,y+j,0,0,Math.min(256,w-i),Math.min(256,h-j),256,256);
         g.fillGradient(x,y,x+w,y+Math.min(h/2,24),0x446e3913,0x006e3913);

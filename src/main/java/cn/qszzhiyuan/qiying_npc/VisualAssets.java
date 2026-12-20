@@ -1,4 +1,4 @@
-package cn.blockforge.generated.npcgeckolibnpcgeckoli;
+package cn.qszzhiyuan.qiying_npc;
 
 import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
@@ -16,7 +16,7 @@ final class VisualAssets {
     private static Object cache;
     private static List<ResourceLocation> textures;
     static boolean living(EntityType<?> type) {
-        return type!=GeneratedMod.NPC.get() && type!=EntityType.PLAYER && (DefaultAttributes.hasSupplier(type) || net.neoforged.neoforge.common.CommonHooks.getAttributesView().containsKey(type));
+        return type!=QiyingNpc.NPC.get() && type!=EntityType.PLAYER && (DefaultAttributes.hasSupplier(type) || net.neoforged.neoforge.common.CommonHooks.getAttributesView().containsKey(type));
     }
     static List<String> entities() {
         return BuiltInRegistries.ENTITY_TYPE.entrySet().stream().filter(e -> living(e.getValue()))
