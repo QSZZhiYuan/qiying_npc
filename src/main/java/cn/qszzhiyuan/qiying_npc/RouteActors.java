@@ -22,7 +22,7 @@ final class RouteActors {
             && event.getProjectile().getOwner() instanceof ServerPlayer p && !n.visibleTo(p)) event.setCanceled(true);
     }
     static CustomNpc source(CustomNpc n) {
-        if(n.owner==null) return n;
+        if(n.owner()==null) return n;
         var level=(ServerLevel)n.level();
         var origin=NpcWorld.of(level.getServer()).actors.origins.get(n.profile());
         if(origin!=null && !level.hasChunkAt(origin)) level.getChunkAt(origin);
@@ -32,7 +32,10 @@ final class RouteActors {
         if(npc.naturalInstance) return;
         UUID id=npc.profile();
         if(enabled) origins.put(id,npc.blockPosition());
-        else if(origins.remove(id)!=null) {
+        else disable(id);
+    }
+    void disable(UUID id) {
+        if(origins.remove(id)!=null) {
             live.entrySet().removeIf(entry->{
                 if(!entry.getKey().profile.equals(id)) return false;
                 retire(entry.getValue());
@@ -62,14 +65,14 @@ final class RouteActors {
         });
     }
     static void died(CustomNpc actor,ServerLevel level) {
-        var p=level.getServer().getPlayerList().getPlayer(actor.owner);
+        var p=level.getServer().getPlayerList().getPlayer(actor.owner());
         if(p==null) return;
         var t=progress(p,actor.profile());
         t.remove("Pos");t.remove("Stock");t.remove("AtB");
         t.putLong("DeadUntil",actor.config.respawn?level.getGameTime()+20L*actor.config.cooldown:Long.MAX_VALUE);
     }
     private static void remember(ServerPlayer p,CustomNpc n) {
-        if(!n.isAlive() || n.isRemoved()) return;
+        if(!n.isAlive() || n.isRemoved() || !p.getUUID().equals(n.owner())) return;
         var t=progress(p,n.profile());
         savePosition(t,n.position(),n.config.route);
         t.putFloat("Health",n.getHealth());
@@ -101,8 +104,10 @@ final class RouteActors {
         live.entrySet().removeIf(entry->{
             var n=entry.getValue();
             if(n.level()!=level) return false;
-            var p=level.getServer().getPlayerList().getPlayer(n.owner);
-            if(p==null) p=(ServerPlayer)level.getPlayerByUUID(n.owner);
+            var key=entry.getKey();
+            if(!key.player.equals(n.owner()) || !key.profile.equals(n.profile())) {retire(n);return true;}
+            var p=level.getServer().getPlayerList().getPlayer(key.player);
+            if(p==null) p=(ServerPlayer)level.getPlayerByUUID(key.player);
             if(n.isRemoved()) return true;
             if(p==null || p.level()!=level || !nearby(p,n.blockPosition()) || !level.isPositionEntityTicking(n.blockPosition())) {
                 if(p!=null) remember(p,n);
@@ -146,7 +151,7 @@ final class RouteActors {
                 if(r.instant() && (!nearby(p,pos) || !level.isPositionEntityTicking(pos) || !NpcRoute.safeLanding(level,pos))) continue;
                 var n=QiyingNpc.NPC.get().create(level);
                 if(n==null) continue;
-                n.owner=p.getUUID();n.profile=id;n.revision=world.version(id);n.goingToB=toB;
+                n.assignOwner(p);n.profile=id;n.revision=world.version(id);n.goingToB=toB;
                 n.anchor=r.points.getFirst().pos();
                 n.configure(c,true,true);
                 n.moveTo(location.x,location.y,location.z,(float)c.yaw,0);

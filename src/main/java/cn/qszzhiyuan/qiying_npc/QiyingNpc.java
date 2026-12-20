@@ -6,6 +6,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.InteractionResultHolder;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.item.CreativeModeTabs;
@@ -39,6 +44,9 @@ public final class QiyingNpc {
         NeoForge.EVENT_BUS.addListener(NpcWorld::tick);
         NeoForge.EVENT_BUS.addListener(RouteActors::projectile);
         NeoForge.EVENT_BUS.addListener(RouteActors::leave);
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent e)->{
+            if(e.getEntity() instanceof ServerPlayer p) NpcWorld.of(p.server).tasks.purge(NpcNetwork.playerData(p));
+        });
         NeoForge.EVENT_BUS.addListener(NpcWorld::join);
         NeoForge.EVENT_BUS.addListener(PlayerTrades::tick);
         NeoForge.EVENT_BUS.addListener(QuestEvents::tick);
@@ -66,6 +74,10 @@ public final class QiyingNpc {
 
     static final class EditorItem extends Item {
         EditorItem(Properties properties) { super(properties); }
+        @Override public InteractionResultHolder<ItemStack> use(Level level,Player player,InteractionHand hand) {
+            var result=player instanceof ServerPlayer p?NpcDirectory.open(p):InteractionResult.SUCCESS;
+            return new InteractionResultHolder<>(result,player.getItemInHand(hand));
+        }
         @Override public InteractionResult useOn(UseOnContext context) {
             if (context.getPlayer() == null) return InteractionResult.PASS;
             if (context.getLevel().isClientSide) return InteractionResult.SUCCESS;

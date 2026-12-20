@@ -29,8 +29,7 @@
   "qiying.route_added": "Added waypoint %s at %s. Right-click air to finish.",
   "qiying.route_blocked": "The start is obstructed. Choose a clear spot for A.",
   "qiying.delivery": "Save the recipient first. Select a free option or an option that submits the same quest.",
-  "qiying.dependency": "Missing prerequisite or circular quest dependency.",
-  "qiying.quest_in_use": "Remove references from other NPC dialogues or routes before deleting this quest.",
+  "qiying.dependency": "Check chapter names, missing prerequisites and circular quest or chapter dependencies.",
   "qiying.reset_blocked": "The original position is blocked or unavailable.",
   "qiying.route_landing": "Both teleport endpoints need solid footing and enough headroom."
 }

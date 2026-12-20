@@ -12,9 +12,10 @@ final class QuestLogic {
     private final ToIntFunction<String> inventory;
     private Function<String,NpcConfig.Quest> lookup;
     private Predicate<String> advancement=id->false;
+    private QuestCatalog catalog;
     private CompoundTag issuers=new CompoundTag();
     QuestLogic global(QuestCatalog tasks,CompoundTag acceptedFrom,Predicate<String> hasAdvancement) {
-        lookup=tasks::get; issuers=acceptedFrom; advancement=hasAdvancement;
+        catalog=tasks; lookup=tasks::get; issuers=acceptedFrom; advancement=hasAdvancement;
         return this;
     }
 
@@ -29,8 +30,16 @@ final class QuestLogic {
     int factionFavor() { return config.faction.isBlank()?0:favor.getInt("faction:"+config.faction); }
     String key(NpcConfig.Quest q) { return q.progressKey; }
     int state(NpcConfig.Quest q) { return states.getInt(key(q)); }
+    boolean unlocked(NpcConfig.Quest q) {return catalog==null || catalog.unlocked(q,states);}
+    boolean abandon(NpcConfig.Quest q) {
+        if(state(q)!=1) return false;
+        states.remove(key(q));
+        progress.remove(key(q));
+        issuers.remove(key(q));
+        return true;
+    }
     boolean accept(NpcConfig.Quest q) {
-        if(state(q)!=0) return false;
+        if(state(q)!=0 || !unlocked(q)) return false;
         states.putInt(key(q),1);
         issuers.putUUID(key(q),profile);
         progress.remove(key(q));

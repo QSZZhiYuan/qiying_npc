@@ -40,7 +40,7 @@ public final class NpcClient {
             QuestBlockClient.input(e);
         }
         @SubscribeEvent public static void logout(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
-            QuestBlockClient.clear();editorParts.setLength(0);
+            QuestBlockClient.clear();editorParts.setLength(0);directory.clear();
         }
         @SubscribeEvent public static void tick(net.neoforged.neoforge.client.event.ClientTickEvent.Post e) {
             var mc=Minecraft.getInstance();
@@ -65,12 +65,24 @@ public final class NpcClient {
         manager.play(instance);
         return instance;
     }
+    private static final List<NpcDirectory.Row> directory=new java.util.ArrayList<>();
     private static final StringBuilder editorParts=new StringBuilder();
     private static void open(NpcNetwork.ToClient packet) {
         var mc = Minecraft.getInstance();
         switch (packet.kind()) {
             case "markPart","marks" -> QuestBlockClient.receive(packet.data());
-            case "motion" -> { if(mc.level!=null && mc.level.getEntity(packet.entity()) instanceof CustomNpc npc) animate(npc,packet.data()); }
+            case "motion" -> { if(mc.level!=null && mc.level.getEntity(packet.entity()) instanceof CustomNpc npc && npc.visibleHere()) animate(npc,packet.data()); }
+            case "dirPart" -> {
+                if(packet.entity()==0) directory.clear();
+                directory.addAll(List.of(NpcConfig.JSON.fromJson(packet.data(),NpcDirectory.Row[].class)));
+            }
+            case "directory" -> {
+                if(packet.entity()==0) directory.clear();
+                if(directory.size()==packet.entity()) mc.setScreen(new NpcDirectoryScreen(List.copyOf(directory),mc.screen));
+                directory.clear();
+            }
+            case "dirClose" -> {if(mc.screen instanceof NpcDirectoryScreen) mc.setScreen(null);}
+            case "dirError" -> {if(mc.screen instanceof NpcDirectoryScreen s) s.error(packet.data());}
             case "journal" -> {
                 if(mc.screen==null || mc.screen instanceof QuestScreen)
                     mc.setScreen(new QuestScreen(mc.screen,NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Journal.class)));
@@ -182,7 +194,11 @@ public final class NpcClient {
             });
         }
         private final WeakHashMap<CustomNpc,EntityType<?>> failed = new WeakHashMap<>();
+        @Override public boolean shouldRender(CustomNpc npc,net.minecraft.client.renderer.culling.Frustum frustum,double x,double y,double z) {
+            return npc.visibleHere() && super.shouldRender(npc,frustum,x,y,z);
+        }
         @Override public void render(CustomNpc npc,float yaw,float tick,PoseStack pose,MultiBufferSource buffers,int light) {
+            if(!npc.visibleHere()) return;
             float h=VisualAssets.size(npc.visual()).height();
             pose.pushPose();
             float wave=(float)Math.sin((npc.tickCount+tick)*.4);

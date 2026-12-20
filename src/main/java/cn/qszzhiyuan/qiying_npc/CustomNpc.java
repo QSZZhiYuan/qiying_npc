@@ -26,12 +26,16 @@ import software.bernie.geckolib.animation.*;
 import software.bernie.geckolib.util.GeckoLibUtil;
 
 import java.util.UUID;
+import java.util.Optional;
 import java.util.function.BiPredicate;
 
 public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchant {
     private static final EntityDataAccessor<String> VISUAL = SynchedEntityData.defineId(CustomNpc.class, EntityDataSerializers.STRING);
     private static final EntityDataAccessor<Float> FORCED_YAW = SynchedEntityData.defineId(CustomNpc.class,EntityDataSerializers.FLOAT);
     private static final EntityDataAccessor<Byte> PROTECTION = SynchedEntityData.defineId(CustomNpc.class,EntityDataSerializers.BYTE);
+    // No viewer until pairing data arrives. A source stays hidden, a shared NPC uses
+    // the zero UUID, and a personal actor names exactly one player on both sides.
+    private static final EntityDataAccessor<Optional<UUID>> VIEWER = SynchedEntityData.defineId(CustomNpc.class,EntityDataSerializers.OPTIONAL_UUID);
     private static final float FREE_YAW = 1000f;
     private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
     private final ServerBossEvent bar = new ServerBossEvent(Component.empty(), BossEvent.BossBarColor.PURPLE, BossEvent.BossBarOverlay.PROGRESS);
@@ -48,28 +52,38 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     private float beforeTalk,returnStart;
     private int turnTicks,turnDuration;
     private RouteGoal routeGoal;
-    UUID owner;
     boolean goingToB;
-    boolean isRouteSource() {return owner==null && !naturalInstance && config!=null && config.route.personal() && !level().isClientSide;}
+    void assignOwner(ServerPlayer player) {entityData.set(VIEWER,Optional.of(player.getUUID()));}
+    UUID owner() {
+        var viewer=entityData.get(VIEWER).orElse(null);
+        return NpcNetwork.EMPTY.equals(viewer)?null:viewer;
+    }
+    boolean isRouteSource() {return !preview && entityData.get(VIEWER).isEmpty();}
+    boolean visibleHere() {
+        if(isRouteSource()) return false;
+        if(!level().isClientSide || owner()==null) return true;
+        var player=level().getPlayerByUUID(owner());
+        return player!=null && player.isLocalPlayer();
+    }
     boolean routePaused() {return !listeners.isEmpty() || customer!=null || turnTicks>0 || RouteTool.editing(this);}
-    boolean visibleTo(Player p) {return !isRouteSource() && (owner==null || owner.equals(p.getUUID()));}
+    boolean visibleTo(Player p) {return !isRouteSource() && (owner()==null || owner().equals(p.getUUID()));}
     @Override public boolean broadcastToPlayer(ServerPlayer p) {return visibleTo(p) && super.broadcastToPlayer(p);}
-    @Override public boolean shouldBeSaved() {return owner==null && super.shouldBeSaved();}
+    @Override public boolean shouldBeSaved() {return owner()==null && super.shouldBeSaved();}
     @Override public boolean canUsePortal(boolean passenger) {return !config.route.enabled() && super.canUsePortal(passenger);}
-    @Override public boolean isPickable() {return !isRouteSource() && super.isPickable();}
-    @Override public boolean canBeSeenAsEnemy() {return !isRouteSource() && !invincible() && super.canBeSeenAsEnemy();}
-    @Override public boolean isAttackable() {return !isRouteSource() && !invincible() && super.isAttackable();}
-    @Override public boolean canBeLeashed() {return (entityData.get(PROTECTION)&8)==0 && owner==null && !isRouteSource() && super.canBeLeashed();}
+    @Override public boolean isPickable() {return visibleHere() && super.isPickable();}
+    @Override public boolean canBeSeenAsEnemy() {return visibleHere() && !invincible() && super.canBeSeenAsEnemy();}
+    @Override public boolean isAttackable() {return visibleHere() && !invincible() && super.isAttackable();}
+    @Override public boolean canBeLeashed() {return (entityData.get(PROTECTION)&8)==0 && owner()==null && !isRouteSource() && super.canBeLeashed();}
     private boolean invincible() {return (entityData.get(PROTECTION)&1)!=0;}
     boolean protectedFrom(Player p) {
         return !visibleTo(p) || (entityData.get(PROTECTION)&7)!=0;
     }
     private boolean ignorePush(Entity other) {
-        if(isRouteSource() || invincible()) return true;
+        if(!visibleHere() || invincible()) return true;
         if(other instanceof Player p && (!visibleTo(p) || (entityData.get(PROTECTION)&2)!=0)) return true;
-        return other instanceof CustomNpc n && (n.isRouteSource() || (owner!=null || n.owner!=null) && !java.util.Objects.equals(n.owner,owner));
+        return other instanceof CustomNpc n && (n.isRouteSource() || !java.util.Objects.equals(n.owner(),owner()));
     }
-    @Override public boolean isPushable() {return !isRouteSource() && !invincible() && super.isPushable();}
+    @Override public boolean isPushable() {return visibleHere() && !invincible() && super.isPushable();}
     @Override public void push(Entity other) {if(!ignorePush(other)) super.push(other);}
     @Override protected void doPush(Entity other) {if(!ignorePush(other)) super.doPush(other);}
     private boolean blocks(DamageSource src) {
@@ -210,6 +224,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     @Override protected void defineSynchedData(SynchedEntityData.Builder builder) {
         super.defineSynchedData(builder);
+        builder.define(VIEWER,Optional.empty());
         builder.define(PROTECTION,(byte)0);
         builder.define(FORCED_YAW,FREE_YAW);
         builder.define(VISUAL, NpcConfig.JSON.toJson(NpcConfig.fresh().visual()));
@@ -254,10 +269,11 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     public Component label() { return NpcText.styled(config.name); }
     void configure(NpcConfig c, boolean heal, boolean changeEquipment) {
         config = c;
+        if(owner()==null) entityData.set(VIEWER,!naturalInstance && c.route.personal()?Optional.empty():Optional.of(NpcNetwork.EMPTY));
         turnTicks=0;
         routeGoal.reset();
         entityData.set(PROTECTION,(byte)((c.protection.equals("INVINCIBLE")?1:c.protection.equals("PLAYERS")?2:0)
-            | (NpcConfig.FRIENDLY.equals(c.faction)?4:0) | (c.leashImmune || owner!=null || isRouteSource()?8:0)));
+            | (NpcConfig.FRIENDLY.equals(c.faction)?4:0) | (c.leashImmune || owner()!=null || isRouteSource()?8:0)));
         if(!c.returnHome || c.route.enabled()) returnAt=-1;
         if(!c.rotate) turn((float)c.yaw);
         entityData.set(FORCED_YAW,c.rotate?FREE_YAW:(float)c.yaw);
@@ -294,7 +310,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     boolean isHostile(LivingEntity other) {
         if (isRouteSource() || other instanceof Player player && !visibleTo(player)) return false;
-        if(other instanceof CustomNpc n && (n.isRouteSource() || n.invincible() || !java.util.Objects.equals(n.owner,owner))) return false;
+        if(other instanceof CustomNpc n && (n.isRouteSource() || n.invincible() || !java.util.Objects.equals(n.owner(),owner()))) return false;
         if (other == this || !other.isAlive() || other.level() != level() || !(level() instanceof ServerLevel server)) return false;
         var world = NpcWorld.of(server.getServer());
         if (other instanceof Player p) return !p.isCreative() && !p.isSpectator() && world.hostileToPlayers(config);
@@ -323,7 +339,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     @Override public void tick() {
         if(!level().isClientSide && (entityData.get(PROTECTION)&8)!=0 && isLeashed()) dropLeash(true,true);
-        if(isRouteSource()) {setDeltaMovement(Vec3.ZERO);return;}
+        if(!visibleHere()) {setDeltaMovement(Vec3.ZERO);return;}
         super.tick();
         if (remaining>0 && --remaining==0) { cues.removeFirst(); startCue(); }
         if (!(level() instanceof ServerLevel serverLevel)) {
@@ -397,7 +413,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         boolean alreadyDead = dead;
         super.die(source);
         if (!alreadyDead && dead && level() instanceof ServerLevel level) {
-            if(owner==null) NpcWorld.of(level.getServer()).death(this, level);
+            if(owner()==null) NpcWorld.of(level.getServer()).death(this, level);
             else RouteActors.died(this,level);
             bar.removeAllPlayers();
             if (customer instanceof ServerPlayer p && p.containerMenu instanceof net.minecraft.world.inventory.MerchantMenu) p.closeContainer();
@@ -416,7 +432,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         if (config.deathXp > 0) ExperienceOrb.award(level, position(), config.deathXp);
     }
     private void drop(NpcConfig.Loot entry) { ItemStack stack = NpcConfig.stack(entry.item, entry.count); if (!stack.isEmpty()) spawnAtLocation(stack); }
-    @Override public void startSeenByPlayer(ServerPlayer p) { super.startSeenByPlayer(p); bar.addPlayer(p); }
+    @Override public void startSeenByPlayer(ServerPlayer p) { super.startSeenByPlayer(p); if(visibleTo(p)) bar.addPlayer(p); }
     @Override public void stopSeenByPlayer(ServerPlayer p) { super.stopSeenByPlayer(p); bar.removePlayer(p); }
     @Override protected InteractionResult mobInteract(Player p, InteractionHand hand) {
         if(!visibleTo(p)) return InteractionResult.FAIL;
@@ -444,12 +460,13 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     @Override public void readAdditionalSaveData(CompoundTag tag) {
         // Install configured max health before vanilla restores current health.
+        naturalInstance = tag.getBoolean("QiyingNatural");
         var c = NpcConfig.parse(tag.getString("QiyingConfig"));
         if (c != null) configure(c, false, false);
         super.readAdditionalSaveData(tag);
         if (c != null) configure(c, false, false);
         if (tag.hasUUID("QiyingProfile")) profile = tag.getUUID("QiyingProfile");
-        revision = tag.getInt("QiyingRevision"); naturalInstance = tag.getBoolean("QiyingNatural");
+        revision = tag.getInt("QiyingRevision");
         homeDimension=tag.getString("QiyingHomeDimension");
         if(config.returnHome && tag.contains("QiyingReturnAt")) returnAt=tag.getLong("QiyingReturnAt");
         if(config.route.enabled()) readTravel(tag);

@@ -4,6 +4,8 @@ import com.google.gson.JsonParser;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.List;
+import net.minecraft.nbt.CompoundTag;
 import javax.imageio.ImageIO;
 import software.bernie.geckolib.loading.json.raw.Model;
 import software.bernie.geckolib.loading.json.typeadapter.KeyFramesAdapter;
@@ -338,6 +340,68 @@ public class EditorChecks {
         System.out.println("Global catalogue, migration, hand-in, dependency, block, route and player placeholder checks passed");
     }
 
+    private static void chapterChecks() {
+        var id=java.util.UUID.randomUUID();
+        var config=NpcConfig.fresh();
+        var first=new QuestCatalog.Chapter();first.title="序章";
+        var second=new QuestCatalog.Chapter();second.title="白桦林";
+        var q=new NpcConfig.Quest();q.chapter=first.id;
+        q.goals.add(new NpcConfig.Goal("KILL","minecraft:zombie",2));
+        var other=new NpcConfig.Quest();other.id="visit";other.chapter=first.id;
+        var later=new NpcConfig.Quest();later.id="travel";later.chapter=second.id;
+        var tasks=List.of(q,other,later);
+        var chapters=List.of(first,second);
+        var catalog=new QuestCatalog();
+        catalog.replace(tasks,chapters);
+        var player=new CompoundTag();
+        var states=new CompoundTag();player.put("QiyingQuest",states);
+        var progress=new CompoundTag();player.put("QiyingProgress",progress);
+        var issuers=new CompoundTag();player.put("QiyingIssuers",issuers);
+        var a=new QuestLogic(states,progress,id,config,k->0).global(catalog,issuers,k->false);
+        var b=new QuestLogic(new CompoundTag(),new CompoundTag(),id,config,k->0).global(catalog,new CompoundTag(),k->false);
+        check(a.unlocked(later),"No implicit order");
+        second.prerequisite=first.id;
+        check(QuestCatalog.validDependencies(tasks,chapters) && !a.accept(later),"Chapter gate");
+        first.prerequisite=second.id;
+        check(!QuestCatalog.validDependencies(tasks,chapters),"Chapter cycle");
+        first.prerequisite="";
+        q.goals.add(new NpcConfig.Goal("QUEST",later.id,1));
+        check(!QuestCatalog.validDependencies(tasks,chapters),"Mixed quest/chapter cycle");
+        q.goals.removeLast();
+        var route=config.route;route.mode="QUEST";route.quest=q.id;
+        check(a.accept(q) && b.accept(q) && route.atB(a),"Independent accepts");
+        a.advance(q,g->true);b.advance(q,g->true);
+        check(a.abandon(q) && !a.abandon(q) && !route.atB(a) && route.atB(b),"Personal abandon and route");
+        check(!progress.contains(q.progressKey) && !issuers.contains(q.progressKey) && !states.contains(q.progressKey),"Abandon data");
+        check(a.accept(q) && a.inspect(q).counts().equals(List.of(0)) && b.inspect(q).counts().equals(List.of(1)),"Reaccept from zero");
+        a.advance(q,g->true,2);
+        check(a.complete(q,g->{}) && !a.abandon(q) && !a.accept(later),"Completed record protected, whole chapter required");
+        check(a.accept(other) && a.complete(other,g->{}) && a.accept(later) && !b.accept(later),"Independent chapter unlock");
+        check(catalog.summary(states).getFirst().completed()==2,"Chapter journal counts");
+        var disk=new CompoundTag();catalog.save(disk);
+        var restored=new QuestCatalog();restored.load(disk);
+        check(restored.chapters().getLast().prerequisite.equals(first.id) && restored.get(q.id).chapter.equals(first.id),"Chapter persistence");
+        config.quests.addAll(tasks);
+        var node=config.dialogue.getFirst();
+        NpcEdits.link(node,q);
+        node.addGate(q.id);node.when="ACTIVE";node.addGate(other.id);node.condition(1).when="DONE";
+        later.goals.add(new NpcConfig.Goal("QUEST",q.id,1));
+        NpcEdits.deleteQuest(config,q);
+        check(!config.route.enabled() && later.goals.isEmpty() && node.questCount()==1 && node.gate.equals(other.id)
+            && node.options.stream().allMatch(o->o.action.equals("NONE") && o.conditionCount()==0),"Cascade references only");
+        restored.replace(config.quests,chapters);
+        disk=new CompoundTag();restored.save(disk);
+        var reloaded=new QuestCatalog();reloaded.load(disk);
+        check(reloaded.retired(q.progressKey),"Remember offline cleanup");
+        progress.putInt(q.progressKey,1);
+        reloaded.purge(player);
+        check(!states.contains(q.progressKey) && !issuers.contains(q.progressKey) && !progress.contains(q.progressKey)
+            && states.getInt(other.progressKey)==2 && states.getInt(later.progressKey)==1,"Purge retired keys only");
+        var replacement=new NpcConfig.Quest();
+        check(q.id.equals(replacement.id) && !reloaded.retired(replacement.progressKey) && a.state(replacement)==0,"Fresh identity when reusing name");
+        System.out.println("Chapter locks, abandonment, cascade and persisted player cleanup passed");
+    }
+
     private static void localFiles() throws Exception {
         var root=java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("."),"npc-assets-");
         try {
@@ -398,6 +462,6 @@ public class EditorChecks {
         check(c.opening.equals(other.id) && other.options.getFirst().next.isBlank(),"Clear jump");
         check(NpcPreset.values().length==12,"Preset count");
         for(var preset:NpcPreset.values()) testPreset(preset);
-        questChecks(); globalChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
+        questChecks(); globalChecks(); chapterChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
     }
 }

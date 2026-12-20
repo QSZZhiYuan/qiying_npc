@@ -35,7 +35,7 @@ final class RpgUi {
         @Override protected void renderWidget(GuiGraphics g,int mx,int my,float delta) {
             boolean selected=getMessage().getString().startsWith("◆"), hot=isHoveredOrFocused() && active;
             int x=getX(),y=getY(),w=getWidth(),h=getHeight();
-            boolean danger=getMessage().getString().startsWith("删除");
+            boolean danger=getMessage().getString().startsWith("删除") || getMessage().getString().equals("确认删除") || getMessage().getString().equals("确认放弃") || getMessage().getString().equals("放弃任务");
             int border=hot || selected?0xff43221a:active?0xff704421:0xff997b53;
             int upper=hot?0xffa34d31:selected?0xff376453:active?0xfff5d99b:0xffd2b991;
             int lower=hot?0xff702b23:selected?0xff193e37:active?0xffd5a766:0xffbca079;

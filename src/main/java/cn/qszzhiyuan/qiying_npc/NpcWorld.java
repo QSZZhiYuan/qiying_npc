@@ -101,10 +101,10 @@ final class NpcWorld extends SavedData {
                 +"  "+names.get(id)+(id.equals(current.profile())?"（当前）":"")).toList();
     }
     // Prepare every affected profile first. Never publish a partial change to the catalogue.
-    String install(CustomNpc source,NpcConfig edited,List<NpcConfig.Quest> incoming) {
+    String install(CustomNpc source,NpcConfig edited,List<NpcConfig.Quest> incoming,List<QuestCatalog.Chapter> chapters) {
         var renames=new HashMap<String,String>();
-        var removed=new HashMap<String,String>();
-        for(var q:tasks.list()) removed.put(q.id,"");
+        var removed=new HashSet<String>();
+        for(var q:tasks.list()) removed.add(q.id);
         for(var q:incoming) {
             var before=tasks.byKey(q.progressKey);
             if(before==null) continue;
@@ -117,18 +117,34 @@ final class NpcWorld extends SavedData {
             var e=pair.getValue();
             var copy=NpcConfig.parse(NpcConfig.JSON.toJson(e.config));
             if(copy==null) return "qiying.too_large";
-            if(NpcEdits.remap(copy,removed)) return "qiying.quest_in_use";
-            if(NpcEdits.remap(copy,renames)) {
+            boolean detached=NpcEdits.detach(copy,removed);
+            if(NpcEdits.remap(copy,renames) || detached) {
                 if(!NpcNetwork.fits(copy)) return "qiying.too_large";
                 changed.put(pair.getKey(),new Entry(copy,e.revision+1,e.uniqueId));
             }
         }
-        if(!NpcConfig.JSON.toJson(tasks.list()).equals(NpcConfig.JSON.toJson(incoming))) tasks.replace(incoming);
+        if(!NpcConfig.JSON.toJson(tasks.list()).equals(NpcConfig.JSON.toJson(incoming))
+            || !NpcConfig.JSON.toJson(tasks.chapters()).equals(NpcConfig.JSON.toJson(chapters))) tasks.replace(incoming,chapters);
+        var server=source.level().getServer();
+        boolean refresh=false;
+        for(var row:changed.entrySet()) {
+            if(lookup(row.getKey()).route.personal() && !row.getValue().config.route.personal()) {
+                actors.disable(row.getKey());
+                refresh=true;
+            }
+        }
         profiles.putAll(changed);
-        if(!changed.isEmpty()) for(var level:source.level().getServer().getAllLevels()) for(var ent:level.getAllEntities()) {
-            if(ent instanceof CustomNpc n && changed.containsKey(n.profile())) apply(n,changed.get(n.profile()));
+        if(!changed.isEmpty()) for(var level:server.getAllLevels()) {
+            for(var ent:level.getAllEntities()) {
+                if(ent instanceof CustomNpc n && changed.containsKey(n.profile())) apply(n,changed.get(n.profile()));
+            }
+            if(refresh) for(var player:level.players()) level.getChunkSource().move(player);
         }
         update(source,edited);
+        if(!removed.isEmpty()) for(var player:server.getPlayerList().getPlayers()) {
+            tasks.purge(NpcNetwork.playerData(player));
+            QuestBlocks.sync(player);
+        }
         return null;
     }
     void delete(CustomNpc npc) {
@@ -154,12 +170,13 @@ final class NpcWorld extends SavedData {
         profiles.put(npc.profile(), e);
         if (!newConfig.faction.isBlank()) factions.put(newConfig.faction, new Faction(newConfig.enemies, newConfig.hostilePlayers));
         npc.profile = npc.profile();
-        actors.change(npc,newConfig.route.personal());
+        if(newConfig.route.personal()) actors.change(npc,true);
+        else actors.disable(npc.profile());
         if (newConfig.unique) waiting.entrySet().removeIf(x -> x.getValue().profile.equals(npc.profile()) && !x.getKey().equals(keeper));
         for (ServerLevel level : npc.level().getServer().getAllLevels()) {
             var related = new ArrayList<CustomNpc>();
             for (var ent : level.getAllEntities()) if (ent instanceof CustomNpc n && n.profile().equals(npc.profile()) && n.isAlive()) related.add(n);
-            for (var n : related) if (n.owner==null && keeper != null && !keeper.equals(n.getUUID())) n.discard(); else apply(n,e);
+            for (var n : related) if (n.owner()==null && keeper != null && !keeper.equals(n.getUUID())) n.discard(); else apply(n,e);
             if(changed) for(var player:level.players()) level.getChunkSource().move(player);
         }
         setDirty();
@@ -175,7 +192,7 @@ final class NpcWorld extends SavedData {
             if(samePath) n.writeTravel(travel);
             n.configure(e.config, false, true); n.revision = e.revision;
             if(samePath) n.readTravel(travel);
-            if(n.owner!=null && n.config.route.personal() && !n.config.route.points.isEmpty()) n.anchor=n.config.route.points.getFirst().pos();
+            if(n.owner()!=null && n.config.route.personal() && !n.config.route.points.isEmpty()) n.anchor=n.config.route.points.getFirst().pos();
         }
     }
     boolean hostileToPlayers(NpcConfig c) {
@@ -202,7 +219,7 @@ final class NpcWorld extends SavedData {
             .map(NpcConfig::factionKey).anyMatch(other::equals);
     }
     static void join(EntityJoinLevelEvent event) {
-        if (event.getEntity() instanceof CustomNpc npc && npc.owner==null && event.getLevel() instanceof ServerLevel level) {
+        if (event.getEntity() instanceof CustomNpc npc && npc.owner()==null && event.getLevel() instanceof ServerLevel level) {
             var world = of(level.getServer()); var e = world.profiles.get(npc.profile());
             if(e==null && world.tasks.migrate(npc.profile(),npc.config)) {
                 e=new Entry(npc.config,npc.revision+1,npc.config.unique?npc.getUUID():null);

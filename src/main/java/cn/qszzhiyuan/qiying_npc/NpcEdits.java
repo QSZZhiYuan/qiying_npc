@@ -67,18 +67,31 @@ final class NpcEdits {
 
     static void deleteQuest(NpcConfig c, NpcConfig.Quest target) {
         c.quests.remove(target);
-        if(c.route.quest.equals(target.id)) {
+        for(var q:c.quests) q.goals.removeIf(g->g.type.equals("QUEST") && g.target.equals(target.id));
+        detach(c,java.util.Set.of(target.id));
+    }
+    static boolean detach(NpcConfig c,java.util.Set<String> removed) {
+        boolean changed=false;
+        if(removed.contains(c.route.quest)) {
             c.route.quest="";
             if(c.route.personal()) c.route.mode="OFF";
+            changed=true;
         }
-        for(var n:c.dialogue) {
-            changeGate(n,target.id,null);
-            for(var o:n.options) changeGate(o,target.id,null);
+        for(var node:c.dialogue) {
+            changed|=detachLine(node,removed);
+            for(var o:node.options) {
+                changed|=detachLine(o,removed);
+                if(removed.contains(o.quest)) {
+                    o.action="NONE";o.quest="";changed=true;
+                }
+            }
         }
-        for (var n:c.dialogue) for (var o:n.options) if (target.id.equals(o.quest)) {
-            o.action="NONE";
-            o.quest="";
-        }
+        return changed;
+    }
+    private static boolean detachLine(NpcConfig.Line line,java.util.Set<String> removed) {
+        int count=line.questCount();
+        for(int i=count-1;i>=0;i--) if(removed.contains(line.condition(i).gate)) line.removeGate(i);
+        return count!=line.questCount();
     }
 
     static String link(NpcConfig.Node node, NpcConfig.Quest q) {

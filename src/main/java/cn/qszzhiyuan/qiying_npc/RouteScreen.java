@@ -16,7 +16,7 @@ final class RouteScreen extends Screen {
     private final RouteTool.Panel data;
     private final NpcRoute r;
     private int x,y,w,h,selected,scroll,per,taskPage;
-    private boolean picking,saving;
+    private boolean picking,saving,confirmDelete;
     private int motionPicker;
     private String status="";
     private final Set<String> invalid=new HashSet<>();
@@ -92,6 +92,17 @@ final class RouteScreen extends Screen {
         w=Math.min(530,width-12);h=Math.min(335,height-10);x=(width-w)/2;y=(height-h)/2;
         if(!invalid.isEmpty()) status="已还原无效坐标或数值";
         invalid.clear();
+        if(confirmDelete) {
+            int center=x+w/2,mid=y+h/2;
+            addRenderableOnly((g,mx,my,t)->{
+                RpgUi.panel(g,center-125,mid-42,250,84);
+                RpgUi.center(g,"删除路点 "+(selected+1)+"？",center,mid-29,RpgUi.GOLD);
+                RpgUi.center(g,r.points.get(selected).label(),center,mid-9,RpgUi.TEXT);
+            });
+            button(center-112,mid+10,108,"取消",this::onClose);
+            button(center+4,mid+10,108,"确认删除",()->{confirmDelete=false;r.points.remove(selected);layout();});
+            return;
+        }
         if(motionPicker!=0) {motions();return;}
         if(picking) {taskPicker();return;}
         for(int i=0;i<4;i++) {
@@ -134,7 +145,7 @@ final class RouteScreen extends Screen {
         button(l+half+1,row+20,half-1,"用脚下位置",()->{r.points.set(selected,feet());layout();});
         button(l,row+40,b/3-1,"上移",()->move(-1)).active=selected>0;
         button(l+b/3,row+40,b/3-1,"下移",()->move(1)).active=selected+1<r.points.size();
-        button(l+2*b/3,row+40,b/3,"删除",()->{r.points.remove(selected);layout();}).active=r.points.size()>1;
+        button(l+2*b/3,row+40,b/3,"删除",()->{confirmDelete=true;layout();}).active=r.points.size()>1;
         if(r.personal()) {
             var task=data.tasks().stream().filter(q->q.id().equals(r.quest)).findFirst().orElse(null);
             button(l,row+62,b,task==null?"选择触发任务 ›":"任务 · "+task.title(),()->{taskPage=0;picking=true;layout();});
@@ -170,6 +181,7 @@ final class RouteScreen extends Screen {
     }
     void rejected(String key) {status=Component.translatable(key).getString();saving=false;}
     @Override public void onClose() {
+        if(confirmDelete) {confirmDelete=false;layout();return;}
         if(motionPicker!=0) {motionPicker=0;layout();return;}
         if(picking) {picking=false;layout();return;}
         if(!saving) PacketDistributor.sendToServer(new NpcNetwork.ToServer("routeClose",entity,data.uuid(),data.revision(),""));
@@ -177,6 +189,7 @@ final class RouteScreen extends Screen {
     }
     @Override public boolean isPauseScreen() {return false;}
     @Override public boolean mouseScrolled(double mx,double my,double dx,double dy) {
+        if(confirmDelete) return false;
         if(picking || motionPicker!=0) taskPage+=dy<0?1:-1;
         else scroll+=dy<0?1:-1;
         layout();return true;

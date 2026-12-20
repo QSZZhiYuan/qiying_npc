@@ -6,28 +6,102 @@ import net.minecraft.nbt.*;
 /** One catalogue per world. Task names are editable, player progress keys never change. */
 final class QuestCatalog {
     private final Map<String,NpcConfig.Quest> ids=new LinkedHashMap<>(), keys=new HashMap<>(), handIns=new HashMap<>();
+    static final int MAX_CHAPTERS=256;
+    static final String ALL="*";
+    static final class Chapter {
+        String id=UUID.randomUUID().toString(), title="", prerequisite="";
+        void clean() {
+            id=NpcConfig.key(id); prerequisite=NpcConfig.key(prerequisite);
+            title=NpcConfig.text(title,48).strip();
+        }
+    }
+    record ChapterRow(String id,String title,int completed,int total,String lockedBy) {}
+    // Retain only stable keys, never player identities. Offline players are reconciled
+    // when their own persistent data is loaded, without editing live player files.
+    private final Set<String> retired=new HashSet<>();
+    boolean retired(String key) {return retired.contains(key);}
+    void purge(CompoundTag playerData) {
+        if(retired.isEmpty()) return;
+        for(String bucket:List.of("QiyingQuest","QiyingProgress","QiyingIssuers")) {
+            var data=playerData.getCompound(bucket);
+            for(String key:List.copyOf(data.getAllKeys())) if(retired.contains(key)) data.remove(key);
+        }
+    }
+    private final Map<String,Chapter> chapters=new LinkedHashMap<>();
+    private final Map<String,List<NpcConfig.Quest>> members=new HashMap<>();
+    List<Chapter> chapters() {return List.copyOf(chapters.values());}
+    private List<NpcConfig.Quest> members(String chapter) {return members.getOrDefault(chapter,List.of());}
+    String filter(String id) {return id.isEmpty() || chapters.containsKey(id)?id:ALL;}
+
+    // An empty prerequisite is still a draft. It must never silently unlock a later chapter.
+    private Chapter blocker(String id,CompoundTag states) {
+        var chapter=chapters.get(id);
+        for(int depth=0;chapter!=null && !chapter.prerequisite.isEmpty() && depth<chapters.size();depth++) {
+            chapter=chapters.get(chapter.prerequisite);
+            if(chapter==null) break;
+            var required=members(chapter.id);
+            if(required.isEmpty() || required.stream().anyMatch(q->states.getInt(q.progressKey)!=2)) return chapter;
+        }
+        return null;
+    }
+    boolean unlocked(NpcConfig.Quest q,CompoundTag states) {
+        return q.chapter.isEmpty() || chapters.containsKey(q.chapter) && blocker(q.chapter,states)==null;
+    }
+    List<ChapterRow> summary(CompoundTag states) {
+        var rows=new ArrayList<ChapterRow>();
+        for(var chapter:chapters.values()) {
+            var locked=blocker(chapter.id,states);
+            var list=members(chapter.id);
+            rows.add(new ChapterRow(chapter.id,chapter.title,completed(list,states),list.size(),locked==null?"":locked.title));
+        }
+        var loose=members("");
+        if(!loose.isEmpty()) rows.add(new ChapterRow("","未分章",completed(loose,states),loose.size(),""));
+        return rows;
+    }
+    private static int completed(List<NpcConfig.Quest> list,CompoundTag states) {
+        return (int)list.stream().filter(q->states.getInt(q.progressKey)==2).count();
+    }
     int revision;
     NpcConfig.Quest get(String id) {return ids.get(id);}
     NpcConfig.Quest byKey(String key) {return keys.get(key);}
     NpcConfig.Quest bound(UUID profile,String option) {return handIns.get(profile+":"+option);}
     List<NpcConfig.Quest> list() {return List.copyOf(ids.values());}
     private void add(NpcConfig.Quest q) {
+        members.computeIfAbsent(q.chapter,k->new ArrayList<>()).add(q);
         ids.put(q.id,q);keys.put(q.progressKey,q);
         if(!q.option.isEmpty()) handIns.put(q.recipient+":"+q.option,q);
     }
     void replace(List<NpcConfig.Quest> tasks) {
-        ids.clear();keys.clear();handIns.clear();
+        replace(tasks,chapters());
+    }
+    void replace(List<NpcConfig.Quest> tasks,List<Chapter> groups) {
+        var deleted=new HashSet<>(keys.keySet());
+        for(var task:tasks) deleted.remove(task.progressKey);
+        retired.addAll(deleted);
+        ids.clear();keys.clear();handIns.clear();members.clear();chapters.clear();
+        groups.forEach(ch->chapters.put(ch.id,ch));
         tasks.forEach(this::add);
         revision++;
     }
     void save(CompoundTag root) {
         var tasks=new ListTag();
         ids.values().forEach(q->tasks.add(StringTag.valueOf(NpcConfig.JSON.toJson(q))));
+        var groups=new ListTag();
+        chapters.values().forEach(ch->groups.add(StringTag.valueOf(NpcConfig.JSON.toJson(ch))));
+        var removed=new ListTag();
+        retired.stream().sorted().forEach(key->removed.add(StringTag.valueOf(key)));
+        root.put("DeletedQuestKeys",removed);
+        root.put("QuestChapters",groups);
         root.put("QuestCatalog",tasks);
         root.putInt("QuestRevision",revision);
     }
     void load(CompoundTag root) {
         revision=root.getInt("QuestRevision");
+        for(var row:root.getList("DeletedQuestKeys",Tag.TAG_STRING)) retired.add(row.getAsString());
+        for(var row:root.getList("QuestChapters",Tag.TAG_STRING)) {
+            var chapter=NpcConfig.JSON.fromJson(row.getAsString(),Chapter.class);
+            chapter.clean();chapters.put(chapter.id,chapter);
+        }
         for(var row:root.getList("QuestCatalog",Tag.TAG_STRING)) {
             var q=NpcConfig.JSON.fromJson(row.getAsString(),NpcConfig.Quest.class);
             q.clean();add(q);
@@ -35,6 +109,7 @@ final class QuestCatalog {
     }
     boolean migrate(UUID profile,NpcConfig c) {
         if(c.quests.isEmpty()) return false;
+        for(var q:List.copyOf(c.quests)) if(retired.contains(profile+":"+q.id)) NpcEdits.deleteQuest(c,q);
         var rename=new HashMap<String,String>();
         for(var q:c.quests) {
             String old=q.id;
@@ -61,26 +136,49 @@ final class QuestCatalog {
         if(q.progressKey.indexOf(':')==36) return UUID.fromString(q.progressKey.substring(0,36));
         return null;
     }
-    // Topological traversal rejects self-references, missing prerequisites and dependency cycles.
     static boolean validDependencies(List<NpcConfig.Quest> tasks) {
+        return validDependencies(tasks,List.of());
+    }
+    // A chapter node depends on every member. Its successor's quests depend on
+    // that node, so a quest goal pointing into a locked successor is also a cycle.
+    static boolean validDependencies(List<NpcConfig.Quest> tasks,List<Chapter> groups) {
+        if(groups.size()>MAX_CHAPTERS) return false;
+        var prerequisites=new HashMap<String,String>();
+        var titles=new HashSet<String>(List.of("全部章节","未分章"));
+        var edges=new HashMap<String,List<String>>();
+        for(var ch:groups) {
+            if(ch.id.isBlank() || !NpcConfig.key(ch.id).equals(ch.id) || ch.title.isBlank()
+                || !titles.add(ch.title.strip()) || prerequisites.put(ch.id,ch.prerequisite)!=null) return false;
+            var deps=new ArrayList<String>();
+            if(!ch.prerequisite.isEmpty()) deps.add("@"+ch.prerequisite);
+            edges.put("@"+ch.id,deps);
+        }
+        for(var q:tasks) {
+            var deps=new ArrayList<String>();
+            if(!q.chapter.isEmpty()) {
+                var parent=prerequisites.get(q.chapter);
+                if(parent==null) return false;
+                edges.get("@"+q.chapter).add(q.id);
+                if(!parent.isEmpty()) deps.add("@"+parent);
+            }
+            for(var g:q.goals) if(g.type.equals("QUEST")) deps.add(g.target);
+            if(edges.put(q.id,deps)!=null) return false;
+        }
         var remaining=new HashMap<String,Integer>();
         var unlocks=new HashMap<String,List<String>>();
         var ready=new ArrayDeque<String>();
-        for(var q:tasks) {
-            int n=0;
-            for(var g:q.goals) if(g.type.equals("QUEST")) {
-                unlocks.computeIfAbsent(g.target,k->new ArrayList<>()).add(q.id); n++;
-            }
-            if(n==0) ready.add(q.id);
-            remaining.put(q.id,n);
-        }
+        edges.forEach((id,deps)->{
+            for(var dep:deps) unlocks.computeIfAbsent(dep,k->new ArrayList<>()).add(id);
+            if(deps.isEmpty()) ready.add(id);
+            remaining.put(id,deps.size());
+        });
         int visited=0;
         while(!ready.isEmpty()) {
             visited++;
             for(var next:unlocks.getOrDefault(ready.remove(),List.of()))
                 if(remaining.merge(next,-1,Integer::sum)==0) ready.add(next);
         }
-        return visited==tasks.size();
+        return visited==edges.size();
     }
     static NpcConfig.Option option(NpcConfig c,String id) {
         if(c!=null) for(var node:c.dialogue) for(var o:node.options) if(o.id.equals(id)) return o;

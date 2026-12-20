@@ -29,8 +29,7 @@
   "qiying.route_added": "已记录第 %s 个路点  %s · 右键空气保存",
   "qiying.route_blocked": "A 点被方块挡住，请选择可站立的位置。",
   "qiying.delivery": "请先保存交付 NPC。指定选项需空闲或提交同一任务，每个选项只能绑定一个任务。",
-  "qiying.dependency": "前置任务缺失或存在循环依赖。",
-  "qiying.quest_in_use": "其他 NPC 仍在对话或路线中引用此任务，请先解除绑定。",
+  "qiying.dependency": "章节或任务的前置条件无效，请检查章节名称、引用和循环依赖。",
   "qiying.reset_blocked": "原位被阻挡或不可用，请检查放置位置。",
   "qiying.route_landing": "瞬移的 A、B 点需要可站立的地面和足够的空间。"
 }

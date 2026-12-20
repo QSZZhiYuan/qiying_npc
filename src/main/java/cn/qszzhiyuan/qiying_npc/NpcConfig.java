@@ -250,7 +250,7 @@ public final class NpcConfig {
         public String id = "quest", title = "旅途委托", description = "", item = "";
         // Never rename this key. Imported quests retain their original profile:id player data.
         public String progressKey="global:"+java.util.UUID.randomUUID();
-        public String recipient="", option="";
+        public String recipient="", option="", chapter="";
         public boolean npcOnly;
         boolean canSubmit(String npc,String choice) {
             return (recipient.isEmpty() || recipient.equals(npc)) && (option.isEmpty() || option.equals(choice));
@@ -258,7 +258,7 @@ public final class NpcConfig {
         public int count = 1;
         public Reward reward = new Reward();
         void clean() { id = key(id); title = text(title, 64); description = text(description, 320);
-            recipient=text(recipient,36); option=key(option);
+            recipient=text(recipient,36); option=key(option); chapter=key(chapter);
             if(!recipient.isEmpty()) npcOnly=true;
             if (goals == null) goals=new ArrayList<>();
             if (item!=null && !item.isBlank()) goals.addFirst(new Goal("ITEM",item,limit(count,1,64)));
