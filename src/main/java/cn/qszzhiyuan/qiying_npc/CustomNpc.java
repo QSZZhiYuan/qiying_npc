@@ -359,15 +359,13 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         if(!visibleTo(p)) return InteractionResult.FAIL;
         if (hand != InteractionHand.MAIN_HAND) return InteractionResult.PASS;
         if(p.getItemInHand(hand).is(QiyingNpc.ROUTER.get())) {
-            if(p instanceof ServerPlayer sp) RouteTool.open(sp,this,null);
-            return InteractionResult.sidedSuccess(level().isClientSide);
+            return p instanceof ServerPlayer sp ? RouteTool.open(sp,this,null) : InteractionResult.SUCCESS;
         }
         boolean edit = p.getItemInHand(hand).is(QiyingNpc.EDITOR.get());
         if (!edit && !p.getItemInHand(hand).isEmpty()) return InteractionResult.PASS;
         if (p instanceof ServerPlayer sp) {
-            if (edit && p.hasPermissions(2)) NpcNetwork.openEditor(sp, this);
-            else if (edit) p.displayClientMessage(Component.translatable("qiying.no_permission"), true);
-            else NpcNetwork.start(sp, this);
+            if (edit) return NpcNetwork.openEditor(sp, this);
+            NpcNetwork.start(sp, this);
         }
         return InteractionResult.sidedSuccess(level().isClientSide);
     }

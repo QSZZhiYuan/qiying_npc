@@ -206,6 +206,10 @@ public class EditorChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        for (String tool : java.util.List.of("npc_editor", "npc_pathfinder")) {
+            check(EditorChecks.class.getResource("/data/" + QiyingNpc.MOD_ID + "/recipe/" + tool + ".json") == null,
+                "Unexpected crafting recipe for administrator tool " + tool);
+        }
         var c=NpcConfig.fresh();
         var n=c.dialogue.getFirst();
         var q=new NpcConfig.Quest();

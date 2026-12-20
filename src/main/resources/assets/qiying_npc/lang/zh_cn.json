@@ -1,7 +1,7 @@
 {
   "item.qiying_npc.npc_editor": "祈樱 NPC 编辑器",
   "entity.qiying_npc.npc": "祈樱 NPC",
-  "qiying.no_permission": "只有管理员可以放置和编辑 NPC。",
+  "qiying.no_permission": "只有权限等级 2 及以上的 OP 才能使用 NPC 编辑器和寻路工具。",
   "qiying.hostile": "这个角色对你怀有敌意。",
   "qiying.too_large": "配置过大或无效，请缩短文本并减少条目。",
   "qiying.bad_quest": "保存失败：请检查任务编号、引用或交付物品。",

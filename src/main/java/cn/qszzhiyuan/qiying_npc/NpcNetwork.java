@@ -6,6 +6,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
 
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -44,10 +45,12 @@ public final class NpcNetwork {
         r.playToClient(ToClient.TYPE, ToClient.CODEC, (msg, ctx) -> client.accept(msg));
         r.playToServer(ToServer.TYPE, ToServer.CODEC, (msg, ctx) -> { if (ctx.player() instanceof ServerPlayer p) receive(p,msg); });
     }
-    static void openEditor(ServerPlayer p, CustomNpc npc) {
+    static InteractionResult openEditor(ServerPlayer p, CustomNpc npc) {
+        if (!QiyingNpc.requireOperator(p)) return InteractionResult.FAIL;
         var world = NpcWorld.of(p.server);
         sessions.remove(p);
         send(p, "edit", npc, new Editor(npc.getUUID(), world.revision(npc), world.editorCopy(npc)));
+        return InteractionResult.CONSUME;
     }
     static void start(ServerPlayer p, CustomNpc npc) {
         if (!npc.visibleTo(p) || !npc.isAlive() || npc.isHostile(p)) { notify(p,"qiying.hostile"); return; }
@@ -104,17 +107,16 @@ public final class NpcNetwork {
                 PacketDistributor.sendToPlayer(p,new ToClient("rejected",msg.entity,NpcConfig.JSON.toJson("qiying.out_of_reach")));
             return;
         }
-        if (msg.kind.equals("targets") && p.hasPermissions(2)) {
-            var world=NpcWorld.of(p.server);
-            var rows=msg.data.equals("TALK")?world.targets(npc):p.server.registryAccess()
-                .registryOrThrow(net.minecraft.core.registries.Registries.STRUCTURE)
-                .keySet().stream().map(Object::toString).sorted().toList();
-            send(p,msg.data.equals("TALK")?"people":"structures",npc,rows);
-            return;
-        }
-        if (msg.kind.equals("save") || msg.kind.equals("delete")) {
-            if (!p.hasPermissions(2)) { reject(p,npc,"qiying.no_permission");return; }
+        if (msg.kind.equals("targets") || msg.kind.equals("save") || msg.kind.equals("delete")) {
+            if (!QiyingNpc.canManage(p)) { reject(p,npc,"qiying.no_permission");return; }
             var world = NpcWorld.of(p.server);
+            if (msg.kind.equals("targets")) {
+                var rows=msg.data.equals("TALK")?world.targets(npc):p.server.registryAccess()
+                    .registryOrThrow(net.minecraft.core.registries.Registries.STRUCTURE)
+                    .keySet().stream().map(Object::toString).sorted().toList();
+                send(p,msg.data.equals("TALK")?"people":"structures",npc,rows);
+                return;
+            }
             if (world.revision(npc) != msg.number) { reject(p,npc,"qiying.stale"); return; }
             var source=RouteActors.source(npc);
             if(source==null) {reject(p,npc,"qiying.route_origin");return;}

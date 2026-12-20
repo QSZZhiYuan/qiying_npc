@@ -2,6 +2,7 @@ package cn.qszzhiyuan.qiying_npc;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
@@ -50,21 +51,30 @@ public final class QiyingNpc {
             });
     }
 
+    static boolean canManage(ServerPlayer player) {
+        return player.hasPermissions(2) && player.server.getPlayerList().isOp(player.getGameProfile());
+    }
+
+    static boolean requireOperator(ServerPlayer player) {
+        if (canManage(player)) return true;
+        player.displayClientMessage(Component.translatable("qiying.no_permission"), true);
+        return false;
+    }
+
     static final class EditorItem extends Item {
         EditorItem(Properties properties) { super(properties); }
         @Override public InteractionResult useOn(UseOnContext context) {
             if (context.getPlayer() == null) return InteractionResult.PASS;
             if (context.getLevel().isClientSide) return InteractionResult.SUCCESS;
             if (!(context.getPlayer() instanceof ServerPlayer player)) return InteractionResult.PASS;
-            if (!player.hasPermissions(2)) { player.displayClientMessage(net.minecraft.network.chat.Component.translatable("qiying.no_permission"), true); return InteractionResult.FAIL; }
+            if (!requireOperator(player)) return InteractionResult.FAIL;
             BlockPos pos = context.getClickedPos().relative(context.getClickedFace());
             var npc = NPC.get().create(context.getLevel());
             if (npc == null) return InteractionResult.FAIL;
             npc.moveTo(pos.getX()+.5, pos.getY(), pos.getZ()+.5, player.getYRot()+180, 0);
             if (!context.getLevel().noCollision(npc) || !context.getLevel().addFreshEntity(npc)) return InteractionResult.FAIL;
             npc.anchor = pos.immutable();
-            NpcNetwork.openEditor(player, npc);
-            return InteractionResult.CONSUME;
+            return NpcNetwork.openEditor(player, npc);
         }
     }
 }
