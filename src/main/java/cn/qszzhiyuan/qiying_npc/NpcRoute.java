@@ -8,6 +8,7 @@ import net.minecraft.server.level.ServerLevel;
 final class NpcRoute {
     static final int MAX=32;
     String mode="OFF", quest="", stage="ACTIVE", dimension="";
+    String travel="WALK";
     String arrival="", idleB="";
     int radius=6, pause=2;
     boolean loop;
@@ -19,6 +20,11 @@ final class NpcRoute {
         String label() {return x+"   "+y+"   "+z;}
     }
     boolean personal() {return mode.equals("QUEST");}
+    boolean instant() {return personal() && "TELEPORT".equals(travel);}
+    int endpoint(boolean toB) {return toB?points.size()-1:0;}
+    int nextStep(int step,boolean toB) {
+        return instant()?endpoint(toB):Math.clamp(step+(toB?1:-1),0,points.size()-1);
+    }
     boolean enabled() {return !mode.equals("OFF");}
     boolean atB(QuestLogic book) {
         return personal() && book.matches(quest,switch(stage) {
@@ -32,10 +38,17 @@ final class NpcRoute {
         arrival=NpcConfig.text(arrival,160).trim();
         idleB=NpcConfig.text(idleB,160).trim();
         mode=NpcConfig.oneOf(mode,"OFF","PATROL","ROAM","QUEST");
+        travel=NpcConfig.oneOf(travel,"WALK","TELEPORT");
         stage=NpcConfig.oneOf(stage,"ACTIVE","READY","INCOMPLETE","DONE");
         dimension=NpcConfig.id(dimension);quest=NpcConfig.key(quest);
         radius=Math.clamp(radius,1,48);pause=Math.clamp(pause,0,300);
         points=NpcConfig.list(points,MAX,w->{});
+    }
+    static boolean safeLanding(ServerLevel level,BlockPos pos) {
+        if(!level.getWorldBorder().isWithinBounds(pos) || !level.hasChunkAt(pos)) return false;
+        var body=new net.minecraft.world.phys.AABB(pos.getX()+.2,pos.getY(),pos.getZ()+.2,
+            pos.getX()+.8,pos.getY()+1.8,pos.getZ()+.8);
+        return level.noCollision(body) && level.getBlockCollisions(null,body.move(0,-.55,0)).iterator().hasNext();
     }
     String validate(NpcConfig c,ServerLevel level) {
         if(!enabled()) return null;
@@ -47,7 +60,12 @@ final class NpcRoute {
                 || Math.abs((long)p.x)>=29999984 || Math.abs((long)p.z)>=29999984
                 || !level.getWorldBorder().isWithinBounds(p.pos())) return "qiying.bad_position";
         }
-        if(personal()) {
+        if(instant()) {
+            for(boolean toB:new boolean[]{false,true}) {
+                var pos=points.get(endpoint(toB)).pos();
+                if(level.hasChunkAt(pos) && !safeLanding(level,pos)) return "qiying.route_landing";
+            }
+        } else if(personal()) {
             // Keep the route editable at the placement site. A blocked start can
             // otherwise leave an invisible source with no reachable personal NPC.
             var a=points.getFirst().pos();

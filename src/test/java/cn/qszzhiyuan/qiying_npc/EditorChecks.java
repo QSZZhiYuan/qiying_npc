@@ -222,6 +222,43 @@ public class EditorChecks {
             && NpcConfig.id(null).isEmpty() && NpcConfig.id(" ").isEmpty(), "Keep unrelated namespaces and empty IDs");
         System.out.println("Route, multiple states, AND/OR, protection and old namespace passed");
     }
+    private static void roundTripChecks() {
+        var route=NpcConfig.parse("""
+            {"route":{"mode":"QUEST","quest":"trip","dimension":"minecraft:overworld",
+             "points":[{"x":0,"y":65,"z":0},{"x":6,"y":65,"z":4},{"x":12,"y":65,"z":0}]}}
+            """).route;
+        check(!route.instant() && route.travel.equals("WALK") && route.stage.equals("ACTIVE"),"Legacy walking defaults");
+        var t=new net.minecraft.nbt.CompoundTag();
+        var a=net.minecraft.world.phys.Vec3.atBottomCenterOf(route.points.getFirst().pos());
+        var b=net.minecraft.world.phys.Vec3.atBottomCenterOf(route.points.getLast().pos());
+        var midway=new net.minecraft.world.phys.Vec3(3.29,65,2.72);
+        check(RouteActors.resumePosition(t,route,true).equals(a),"Walk from A even if task accepted elsewhere");
+        RouteActors.savePosition(t,midway,route);
+        check(RouteActors.resumePosition(t,route,true).equals(midway) && RouteActors.resumePosition(t,route,false).equals(midway),
+            "Walking resumes in place on both legs");
+        check(route.nextStep(0,true)==1 && route.nextStep(1,true)==2 && route.nextStep(2,false)==1 && route.nextStep(1,false)==0,"Ordered middle stops");
+        var config=NpcConfig.fresh();config.route=route;
+        var task=new NpcConfig.Quest();task.id="trip";task.goals.add(new NpcConfig.Goal("ITEM","minecraft:apple",1));
+        config.quests.add(task);
+        int[] apples={0};
+        var book=new QuestLogic(new net.minecraft.nbt.CompoundTag(),new net.minecraft.nbt.CompoundTag(),java.util.UUID.randomUUID(),config,k->apples[0]);
+        route.travel="TELEPORT";
+        var instant=NpcConfig.parse(NpcConfig.JSON.toJson(config)).route;
+        check(instant.instant() && instant.nextStep(0,true)==2 && instant.nextStep(2,false)==0,"Teleport saves and skips intermediate stops");
+        route.travel="WALK";
+        check(!route.atB(book) && !instant.atB(book),"Before acceptance");
+        book.accept(task);
+        check(route.atB(book) && instant.atB(book) && RouteActors.resumePosition(t,instant,true).equals(b),"Outbound on acceptance");
+        apples[0]=1;
+        check(book.inspect(task).ready() && route.atB(book) && instant.atB(book),"Ready to hand in stays at B");
+        check(book.complete(task,g->apples[0]--),"Submit round-trip quest");
+        check(!route.atB(book) && !instant.atB(book) && RouteActors.resumePosition(t,instant,false).equals(a),"Return to A after completion");
+        route.stage="DONE";
+        check(route.atB(book),"Permanent B still available");
+        instant.mode="PATROL";
+        check(!instant.instant(),"Patrol never uses quest teleport");
+        System.out.println("Round trip: acceptance, ready, hand-in, intermediate waypoints, resume and teleport passed");
+    }
     private static void globalChecks() {
         var issuer=java.util.UUID.randomUUID();
         var recipient=java.util.UUID.randomUUID();
@@ -361,6 +398,6 @@ public class EditorChecks {
         check(c.opening.equals(other.id) && other.options.getFirst().next.isBlank(),"Clear jump");
         check(NpcPreset.values().length==12,"Preset count");
         for(var preset:NpcPreset.values()) testPreset(preset);
-        questChecks(); globalChecks(); favorChecks(); routeChecks(); localFiles();
+        questChecks(); globalChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
     }
 }

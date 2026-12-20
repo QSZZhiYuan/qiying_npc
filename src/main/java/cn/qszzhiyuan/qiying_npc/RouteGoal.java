@@ -3,6 +3,7 @@ package cn.qszzhiyuan.qiying_npc;
 import java.util.EnumSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.pathfinder.Path;
@@ -46,7 +47,7 @@ final class RouteGoal extends Goal {
     private void advance(NpcRoute r) {
         int last=r.points.size()-1;
         if(r.mode.equals("ROAM")) roam=null;
-        else if(r.personal()) index=Math.clamp(index+direction,0,last);
+        else if(r.personal()) index=r.nextStep(index,direction>0);
         else if(r.loop) index=(index+1)%(last+1);
         else {
             if(index>=last) direction=-1;
@@ -56,6 +57,36 @@ final class RouteGoal extends Goal {
         wait=r.personal()?0:r.pause*20;
         failures=retry=0;
     }
+    private void finish(NpcRoute r) {
+        actor.getNavigation().stop();
+        moving=false;
+        if(r.personal() && actor.goingToB && index==r.endpoint(true) && !arrived) {
+            arrived=true;
+            actor.atDestination(true);
+            NpcNetwork.play(actor,r.arrival);
+        }
+        if(!r.personal() || index!=r.endpoint(direction>0)) advance(r);
+    }
+    private void teleport(NpcRoute r) {
+        index=r.endpoint(actor.goingToB);
+        var point=r.points.get(index).pos();
+        var target=Vec3.atBottomCenterOf(point);
+        actor.getNavigation().stop();
+        moving=false;
+        var delta=target.subtract(actor.position());
+        if(delta.horizontalDistanceSqr()>.04 || delta.y<-.1 || delta.y>.55) {
+            if(retry-->0) return;
+            retry=10;
+            var level=(ServerLevel)actor.level();
+            if(!level.isPositionEntityTicking(point) || !NpcRoute.safeLanding(level,point)) return;
+            actor.stopRiding();
+            actor.setDeltaMovement(Vec3.ZERO);
+            actor.fallDistance=0;
+            actor.teleportTo(target.x,target.y,target.z);
+        }
+        retry=0;
+        finish(r);
+    }
     @Override public void tick() {
         var r=actor.config.route;
         var nav=actor.getNavigation();
@@ -64,10 +95,12 @@ final class RouteGoal extends Goal {
             if(arrived && desired<0) {arrived=false;actor.atDestination(false);}
             if(direction!=desired) {
                 direction=desired;
-                index=Math.clamp(index+direction,0,r.points.size()-1);
+                index=r.nextStep(index,actor.goingToB);
                 wait=retry=failures=0;
                 nav.stop();
+                moving=false;
             }
+            if(r.instant()) {teleport(r);return;}
         }
         if(wait>0) {wait--;return;}
         boolean wandering=r.mode.equals("ROAM");
@@ -95,21 +128,17 @@ final class RouteGoal extends Goal {
         BlockPos point=wandering?roam:r.points.get(index).pos();
         double dx=actor.getX()-point.getX()-.5,dz=actor.getZ()-point.getZ()-.5;
         if(dx*dx+dz*dz<.37 && Math.abs(actor.getY()-point.getY())<1.1) {
-            nav.stop();moving=false;
-            if(r.personal() && actor.goingToB && index==r.points.size()-1 && !arrived) {
-                arrived=true;
-                actor.atDestination(true);
-                NpcNetwork.play(actor,r.arrival);
-            }
-            if(!r.personal() || index!=(direction>0?r.points.size()-1:0)) advance(r);
+            finish(r);
             return;
         }
         if(!nav.isDone() || retry-->0) return;
         retry=15;
-        if(!actor.level().hasChunkAt(point)) return;
-        // Vanilla can return a partial path when the target is outside follow range.
-        // Use it for distant waypoints, but never let a detour cross the roaming boundary.
-        Path path=nav.createPath(point,0);
+        // The block overload refuses an unloaded destination. The set overload
+        // searches only the loaded area around the actor, allowing a partial walk.
+        Path path;
+        if(actor.level().hasChunkAt(point)) path=nav.createPath(point,0);
+        else if(r.personal()) path=nav.createPath(java.util.Set.of(point),0);
+        else return;
         if(path!=null && wandering && inside(actor.blockPosition(),center,r.radius)) {
             for(int i=0;i<path.getNodeCount();i++) if(!inside(path.getNodePos(i),center,r.radius)) {path=null;break;}
         }

@@ -31,5 +31,6 @@
   "qiying.delivery": "Save the recipient first. Select a free option or an option that submits the same quest.",
   "qiying.dependency": "Missing prerequisite or circular quest dependency.",
   "qiying.quest_in_use": "Remove references from other NPC dialogues or routes before deleting this quest.",
-  "qiying.reset_blocked": "The original position is blocked or unavailable."
+  "qiying.reset_blocked": "The original position is blocked or unavailable.",
+  "qiying.route_landing": "Both teleport endpoints need solid footing and enough headroom."
 }
