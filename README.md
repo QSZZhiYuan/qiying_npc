@@ -1,6 +1,8 @@
 # 祈樱 NPC
 
-为 Minecraft Java 版 1.21.1 制作的 NeoForge NPC 模组。作者为 **QSZ_ZhiYuan**。
+为 Minecraft Java 版 1.21.1 制作的 NeoForge NPC 模组。
+
+本模组是 CNPC 的精神续作，代码和美术资源均与 CNPC 无关。
 
 在游戏内放置角色、编辑多段对话、编排任务和设置寻路。任务往返按玩家的任务进度独立执行，适合联机地图中的分支剧情。
 
