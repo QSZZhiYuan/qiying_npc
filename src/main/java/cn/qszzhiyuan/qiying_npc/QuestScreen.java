@@ -63,7 +63,7 @@ final class QuestScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
     private void text(String value) { lines.addAll(font.split(Component.literal(value),x+w-split-16)); }
     private String item(String id) {
-        var s=NpcConfig.stack(id,1); return s.isEmpty()?id:s.getHoverName().getString();
+        var s=RewardItems.parse(minecraft.level.registryAccess(),id); return s.isEmpty()?id:s.getHoverName().getString();
     }
     @Override protected void init() {
         w=Math.min(516,width-18); h=Math.min(300,height-16); x=(width-w)/2; y=(height-h)/2; split=x+w/3; lines.clear();
@@ -79,14 +79,15 @@ final class QuestScreen extends Screen {
         int row=Math.min(26,(h-66)/6);
         for(int i=0;i<data.entries().size();i++) {
             int index=i; var q=data.entries().get(i).quest();
-            addRenderableWidget(RpgUi.button(x+8,y+36+i*row,split-x-13,row-2,(selected==i?"◆ ":"")+q.title,()->{
+            addRenderableWidget(RpgUi.button(x+8,y+36+i*row,split-x-13,row-2,(selected==i?"◆ ":"")+(q.progressKey.equals(data.tracked())?"★ ":"")+q.title,()->{
                 selected=index; offset=0; layout();
             }));
         }
         if(data.entries().isEmpty()) return;
         var entry=data.entries().get(selected); var q=entry.quest(); var r=q.reward;
         visible=Math.max(1,(h-104)/12);
-        if(!q.chapter.isEmpty()) text("章节 · "+chapterName(q.chapter));
+        text("章节 · "+chapterName(q.chapter));
+        text("类别 · "+(q.category.isEmpty()?"未分类":q.category));
         text("委托人 · "+entry.npc());
         if(!q.description.isBlank()) text(q.description);
         for(int i=0;i<q.goals.size();i++) {
@@ -104,8 +105,13 @@ final class QuestScreen extends Screen {
         offset=Math.min(offset,Math.max(0,lines.size()-visible));
         boolean ready=entry.progress().ready();
         String caption=data.done()?"已领取":q.npcOnly?"请找 NPC 交付":!ready?"目标未完成":q.goals.stream().noneMatch(g->g.type.equals("ITEM"))?"领取奖励":"交付并领奖";
-        if(!data.done()) addRenderableWidget(RpgUi.button(split+8,y+h-30,68,20,"放弃任务",()->{confirming=true;layout();}));
-        var claim=addRenderableWidget(RpgUi.button(x+w-104,y+h-30,93,20,caption,()->action("claim")));
+        int span=x+w-split-18,slot=(span-6)/3;
+        if(!data.done()) {
+            boolean tracked=q.progressKey.equals(data.tracked());
+            addRenderableWidget(RpgUi.button(split+8,y+h-30,slot,20,tracked?"取消追踪":"追踪任务",()->action("track")));
+            addRenderableWidget(RpgUi.button(split+11+slot,y+h-30,slot,20,"放弃任务",()->{confirming=true;layout();}));
+        }
+        var claim=addRenderableWidget(RpgUi.button(split+14+2*slot,y+h-30,span-2*slot-6,20,caption,()->action("claim")));
         claim.active=!data.done() && !q.npcOnly && ready;
     }
     @Override public boolean mouseScrolled(double mx,double my,double sx,double sy) {

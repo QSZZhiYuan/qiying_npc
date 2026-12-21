@@ -19,6 +19,11 @@ final class NpcRoute {
         BlockPos pos() {return new BlockPos(x,y,z);}
         String label() {return x+"   "+y+"   "+z;}
     }
+    void shift(BlockPos from,BlockPos dest,String dimension) {
+        var offset=dest.subtract(from);
+        points.replaceAll(w->new Waypoint(w.pos().offset(offset)));
+        this.dimension=dimension;
+    }
     boolean personal() {return mode.equals("QUEST");}
     boolean instant() {return personal() && "TELEPORT".equals(travel);}
     int endpoint(boolean toB) {return toB?points.size()-1:0;}

@@ -33,13 +33,15 @@ public final class QiyingNpc {
     public static final DeferredHolder<EntityType<?>, EntityType<CustomNpc>> NPC = ENTITIES.register("npc", () ->
         EntityType.Builder.<CustomNpc>of(CustomNpc::new, MobCategory.MISC).sized(.6f, 1.8f).eyeHeight(1.62f).clientTrackingRange(10).build(MOD_ID + ":npc"));
     public static final DeferredItem<Item> EDITOR = ITEMS.register("npc_editor", () -> new EditorItem(new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<Item> COPY=ITEMS.register("npc_copy",CopyTool::new);
+    public static final DeferredItem<Item> GUIDE=ITEMS.register("npc_guide",GuideTool::new);
     public static final DeferredItem<Item> ROUTER = ITEMS.register("npc_pathfinder", RouteTool::new);
     public static ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath(MOD_ID, path); }
     public QiyingNpc(IEventBus modBus) {
         LegacyIds.registerAliases();
         ITEMS.register(modBus); ENTITIES.register(modBus);
         modBus.addListener((EntityAttributeCreationEvent e) -> e.put(NPC.get(), CustomNpc.attributes().build()));
-        modBus.addListener((BuildCreativeModeTabContentsEvent e) -> { if (e.getTabKey().equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {e.accept(EDITOR);e.accept(ROUTER);} });
+        modBus.addListener((BuildCreativeModeTabContentsEvent e) -> { if (e.getTabKey().equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {e.accept(EDITOR);e.accept(ROUTER);e.accept(GUIDE);e.accept(COPY);} });
         modBus.addListener(NpcNetwork::register);
         NeoForge.EVENT_BUS.addListener(NpcWorld::tick);
         NeoForge.EVENT_BUS.addListener(RouteActors::projectile);
@@ -86,7 +88,8 @@ public final class QiyingNpc {
             BlockPos pos = context.getClickedPos().relative(context.getClickedFace());
             var npc = NPC.get().create(context.getLevel());
             if (npc == null) return InteractionResult.FAIL;
-            npc.moveTo(pos.getX()+.5, pos.getY(), pos.getZ()+.5, player.getYRot()+180, 0);
+            var feet=Ground.home(context.getLevel(),pos);
+            npc.moveTo(feet.x,feet.y,feet.z, player.getYRot()+180, 0);
             if (!context.getLevel().noCollision(npc) || !context.getLevel().addFreshEntity(npc)) return InteractionResult.FAIL;
             npc.anchor = pos.immutable();
             return NpcNetwork.openEditor(player, npc);

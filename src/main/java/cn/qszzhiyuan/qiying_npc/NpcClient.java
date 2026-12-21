@@ -36,15 +36,16 @@ public final class NpcClient {
     @SubscribeEvent public static void keys(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent e) { e.register(JOURNAL); }
     @EventBusSubscriber(modid=QiyingNpc.MOD_ID,value=Dist.CLIENT)
     static final class Inputs {
+        @SubscribeEvent public static void hud(net.neoforged.neoforge.client.event.RenderGuiEvent.Post e) {QuestHud.draw(e.getGuiGraphics());}
         @SubscribeEvent public static void input(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered e) {
             QuestBlockClient.input(e);
         }
         @SubscribeEvent public static void logout(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
-            QuestBlockClient.clear();editorParts.setLength(0);directory.clear();
+            GuideScreen.clear();QuestHud.clear();QuestBlockClient.clear();editorParts.setLength(0);directory.clear();
         }
         @SubscribeEvent public static void tick(net.neoforged.neoforge.client.event.ClientTickEvent.Post e) {
             var mc=Minecraft.getInstance();
-            QuestBlockClient.tick(mc);
+            GuideScreen.tick(mc);QuestHud.tick(mc);QuestBlockClient.tick(mc);
             while(JOURNAL.consumeClick()) if(mc.screen==null && mc.player!=null) QuestScreen.request(false,0);
         }
     }
@@ -83,6 +84,10 @@ public final class NpcClient {
             }
             case "dirClose" -> {if(mc.screen instanceof NpcDirectoryScreen) mc.setScreen(null);}
             case "dirError" -> {if(mc.screen instanceof NpcDirectoryScreen s) s.error(packet.data());}
+            case "copyPanel" -> mc.setScreen(new CopyScreen(NpcConfig.JSON.fromJson(packet.data(),CopyTool.Panel.class)));
+            case "guidePanel","guidePart","trail" -> GuideScreen.receive(packet.kind(),packet.data());
+            case "tracking" -> QuestHud.receive(packet.data());
+            case "plaque" -> QuestHud.plaque(packet.data());
             case "journal" -> {
                 if(mc.screen==null || mc.screen instanceof QuestScreen)
                     mc.setScreen(new QuestScreen(mc.screen,NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Journal.class)));
@@ -90,6 +95,10 @@ public final class NpcClient {
             case "route" -> mc.setScreen(new RouteScreen(packet.entity(),NpcConfig.JSON.fromJson(packet.data(),RouteTool.Panel.class)));
             case "routeSaved" -> {if(mc.screen instanceof RouteScreen s && s.entity==packet.entity()) mc.setScreen(null);}
             case "editPart" -> editorParts.append(packet.data());
+            case "editRefresh" -> {
+                String data=editorParts.toString();editorParts.setLength(0);
+                if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity()) s.refreshed(Integer.parseInt(packet.data()),NpcConfig.JSON.fromJson(data,NpcNetwork.Editor.class));
+            }
             case "edit" -> {
                 String data=editorParts.toString(); editorParts.setLength(0);
                 mc.setScreen(new NpcEditorScreen(packet.entity(),NpcConfig.JSON.fromJson(data,NpcNetwork.Editor.class)));
@@ -195,12 +204,19 @@ public final class NpcClient {
         }
         private final WeakHashMap<CustomNpc,EntityType<?>> failed = new WeakHashMap<>();
         @Override public boolean shouldRender(CustomNpc npc,net.minecraft.client.renderer.culling.Frustum frustum,double x,double y,double z) {
-            return npc.visibleHere() && super.shouldRender(npc,frustum,x,y,z);
+            if(!npc.visibleHere()) return false;
+            if(super.shouldRender(npc,frustum,x,y,z)) return true;
+            if(npc.visual().scale()<=1 || !npc.shouldRender(x,y,z)) return false;
+            var size=VisualAssets.size(npc.visual());
+            float radius=size.width()*npc.visual().scale()/2;
+            return frustum.isVisible(npc.getBoundingBox().inflate(radius,0,radius).expandTowards(0,size.height()*npc.visual().scale(),0));
         }
         @Override public void render(CustomNpc npc,float yaw,float tick,PoseStack pose,MultiBufferSource buffers,int light) {
             if(!npc.visibleHere()) return;
             float h=VisualAssets.size(npc.visual()).height();
             pose.pushPose();
+            float factor=npc.isPreview()?1:npc.visual().scale();
+            pose.scale(factor,factor,factor);
             float wave=(float)Math.sin((npc.tickCount+tick)*.4);
             if(npc.cue().equals("@bow")) pose.mulPose(com.mojang.math.Axis.YP.rotationDegrees(-yaw));
             if(npc.cue().equals("@bow")) {
@@ -208,7 +224,7 @@ public final class NpcClient {
                 pose.mulPose(com.mojang.math.Axis.YP.rotationDegrees(yaw));
             }
             if(npc.cue().equals("@hop")) pose.translate(0,.23*Math.abs(wave),0);
-            try { h=drawBody(npc,yaw,tick,pose,buffers,light,h); } finally { pose.popPose(); }
+            try { h=factor*drawBody(npc,yaw,tick,pose,buffers,light,h); } finally { pose.popPose(); }
             var v=npc.visual();
             if(npc.isPreview() || npc.isInvisible() || !Minecraft.renderNames() || entityRenderDispatcher.distanceToSqr(npc)>4096 || v.name().isEmpty() && v.title().isEmpty()) return;
             // Occlude both lines together so a wall cannot clip individual letters.

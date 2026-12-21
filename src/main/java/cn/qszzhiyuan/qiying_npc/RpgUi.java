@@ -20,6 +20,14 @@ final class RpgUi {
     static void art(GuiGraphics g,String name,int x,int y,int w,int h,int sw,int sh) {
         g.blit(QiyingNpc.id("textures/gui/"+name+".png"),x,y,w,h,0f,0f,sw,sh,sw,sh);
     }
+    static void diamond(GuiGraphics g,int x,int y,int color) {
+        for(int i=-5;i<=5;i++) {
+            int r=5-Math.abs(i);
+            g.fill(x-r,y+i,x+r+1,y+i+1,INK);
+            if(r>0) g.fill(x-r+1,y+i,x+r,y+i+1,0xff000000|color);
+        }
+        g.fill(x-1,y-2,x+1,y,0x88ffffff);
+    }
     private static void stud(GuiGraphics g,int x,int y) {
         g.fill(x-2,y-1,x+3,y+2,INK); g.fill(x-1,y-2,x+2,y+3,INK);
         g.fill(x-1,y-1,x+2,y+2,BRASS); g.fill(x-1,y-1,x,y,IVORY);

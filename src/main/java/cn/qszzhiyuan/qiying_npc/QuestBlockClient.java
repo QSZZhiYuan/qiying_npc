@@ -5,7 +5,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.network.chat.Component;
+
 import net.minecraft.world.phys.*;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -51,17 +51,19 @@ final class QuestBlockClient {
             e.setCanceled(true);send(e.isAttack()?1:2);return;
         }
     }
+    static float progress() {
+        return pressed!=null && pressed.bar() && pressed.ticks()>0 && duration>=0 && duration<=pressed.ticks()
+            ?(float)duration/pressed.ticks():-1;
+    }
     static void tick(Minecraft mc) {
         if(pressed!=null) {
             boolean left=pressed.button().equals("LEFT");
-            if(!active(mc) || mc.screen!=null || !(left?mc.options.keyAttack:mc.options.keyUse).isDown() || !matches(mc,pressed)) {
+            if(!active(mc) || !markers.marks().contains(pressed) || mc.screen!=null || !(left?mc.options.keyAttack:mc.options.keyUse).isDown() || !matches(mc,pressed)) {
                 if(mc.getConnection()!=null) send(0);
                 pressed=null;
             } else {
                 duration++;
                 if(pressed.ticks()>0 && duration>0 && (duration%2==0 || duration==pressed.ticks())) send(left?3:4);
-                if(pressed.ticks()>0 && duration<=pressed.ticks())
-                    mc.player.displayClientMessage(Component.literal("保持按住  "+duration*100/pressed.ticks()+"%"),true);
             }
         }
         if(!active(mc) || markers.marks().isEmpty() || mc.player.tickCount%5!=0) return;

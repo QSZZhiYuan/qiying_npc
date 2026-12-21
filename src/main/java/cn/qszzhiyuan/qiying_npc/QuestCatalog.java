@@ -10,10 +10,31 @@ final class QuestCatalog {
     static final String ALL="*";
     static final class Chapter {
         String id=UUID.randomUUID().toString(), title="", prerequisite="";
+        boolean plaque=true;
         void clean() {
             id=NpcConfig.key(id); prerequisite=NpcConfig.key(prerequisite);
             title=NpcConfig.text(title,48).strip();
         }
+    }
+    private final Map<String,Integer> categories=new LinkedHashMap<>();
+    QuestCatalog() {
+        categories.put("主线",0xffc451);categories.put("支线",0x78d8ff);categories.put("日常",0x98df92);
+    }
+    Map<String,Integer> categories() {return Collections.unmodifiableMap(categories);}
+    static boolean validCategories(Map<String,Integer> types,List<NpcConfig.Quest> tasks) {
+        if(types==null || types.size()>128) return false;
+        for(var entry:types.entrySet()) {
+            var name=entry.getKey();var color=entry.getValue();
+            if(name.isBlank() || name.equals("未分类") || !name.equals(NpcConfig.text(name,32).strip())
+                || color==null || color<0 || color>0xffffff) return false;
+        }
+        return tasks.stream().allMatch(q->q.category.isEmpty() || types.containsKey(q.category));
+    }
+    int marker(NpcConfig.Quest q) {return q.marker>=0?q.marker:categories.getOrDefault(q.category,0xffc451);}
+    Chapter chapter(String id) {return chapters.get(id);}
+    boolean chapterDone(String id,CompoundTag states) {
+        var list=members(id);
+        return chapters.containsKey(id) && !list.isEmpty() && completed(list,states)==list.size();
     }
     record ChapterRow(String id,String title,int completed,int total,String lockedBy) {}
     // Retain only stable keys, never player identities. Offline players are reconciled
@@ -22,6 +43,7 @@ final class QuestCatalog {
     boolean retired(String key) {return retired.contains(key);}
     void purge(CompoundTag playerData) {
         if(retired.isEmpty()) return;
+        if(retired.contains(playerData.getString(QuestTracker.KEY))) playerData.remove(QuestTracker.KEY);
         for(String bucket:List.of("QiyingQuest","QiyingProgress","QiyingIssuers")) {
             var data=playerData.getCompound(bucket);
             for(String key:List.copyOf(data.getAllKeys())) if(retired.contains(key)) data.remove(key);
@@ -75,6 +97,10 @@ final class QuestCatalog {
         replace(tasks,chapters());
     }
     void replace(List<NpcConfig.Quest> tasks,List<Chapter> groups) {
+        replace(tasks,groups,new LinkedHashMap<>(categories));
+    }
+    void replace(List<NpcConfig.Quest> tasks,List<Chapter> groups,Map<String,Integer> types) {
+        categories.clear();categories.putAll(types);
         var deleted=new HashSet<>(keys.keySet());
         for(var task:tasks) deleted.remove(task.progressKey);
         retired.addAll(deleted);
@@ -84,6 +110,11 @@ final class QuestCatalog {
         revision++;
     }
     void save(CompoundTag root) {
+        var types=new ListTag();
+        categories.forEach((name,color)->{
+            var tag=new CompoundTag();tag.putString("Name",name);tag.putInt("Color",color);types.add(tag);
+        });
+        root.put("QuestCategories",types);
         var tasks=new ListTag();
         ids.values().forEach(q->tasks.add(StringTag.valueOf(NpcConfig.JSON.toJson(q))));
         var groups=new ListTag();
@@ -97,6 +128,12 @@ final class QuestCatalog {
     }
     void load(CompoundTag root) {
         revision=root.getInt("QuestRevision");
+        if(root.contains("QuestCategories")) {
+            categories.clear();
+            for(var item:root.getList("QuestCategories",Tag.TAG_COMPOUND)) {
+                var type=(CompoundTag)item;categories.put(type.getString("Name"),type.getInt("Color"));
+            }
+        }
         for(var row:root.getList("DeletedQuestKeys",Tag.TAG_STRING)) retired.add(row.getAsString());
         for(var row:root.getList("QuestChapters",Tag.TAG_STRING)) {
             var chapter=NpcConfig.JSON.fromJson(row.getAsString(),Chapter.class);

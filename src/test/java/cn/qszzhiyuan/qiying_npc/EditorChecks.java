@@ -402,6 +402,49 @@ public class EditorChecks {
         System.out.println("Chapter locks, abandonment, cascade and persisted player cleanup passed");
     }
 
+    private static void workflowChecks() {
+        var c=NpcConfig.fresh();
+        var old=NpcConfig.parse("{\"protection\":\"INVINCIBLE\"}");
+        check(old.pushing.equals("NONE") && old.visual().scale()==1f,"Legacy scale and pushing");
+        old.modelScale=-1;old.pushing="ALL";
+        check(old.clean().visual().scale()==.1f && old.pushing.equals("ALL"),"Pushable invincible NPC");
+        old.modelScale=35;check(old.clean().visual().scale()==20f,"Upper scale limit");
+        var q=new NpcConfig.Quest();q.category="委托";
+        q.reward.item=RewardItems.HEALING;q.reward.count=2;
+        q.startPlaque=false;
+        var ch=new QuestCatalog.Chapter();ch.title="旅行";ch.plaque=false;q.chapter=ch.id;
+        var goal=new NpcConfig.Goal("CLICK","minecraft:stone",3);
+        goal.seconds=2;goal.progressBar=false;goal.point=new NpcConfig.Point();goal.point.x=-3.05;goal.point.z=10.6;
+        q.goals.add(goal);q.clean();
+        check(goal.point.x==-4 && goal.point.z==10 && !goal.progressBar && goal.ticks()==40,"Block coordinates and progress");
+        var types=java.util.Map.of("委托",0x1188aa);
+        var catalog=new QuestCatalog();
+        check(QuestCatalog.validCategories(types,List.of(q)),"Custom category");
+        catalog.replace(List.of(q),List.of(ch),types);
+        var saved=new CompoundTag();catalog.save(saved);catalog=new QuestCatalog();catalog.load(saved);
+        var task=catalog.get(q.id);
+        check(catalog.marker(task)==0x1188aa && !task.startPlaque && task.finishPlaque && !catalog.chapter(task.chapter).plaque,"Category and plaques");
+        check(task.reward.item.equals(RewardItems.HEALING) && task.reward.count==2,"Preserve item components");
+        var one=new NpcConfig.Node();one.id="before";var two=new NpcConfig.Node();two.id="during";var three=new NpcConfig.Node();three.id="after";
+        c.dialogue.addAll(List.of(one,two,three));c.openingQuest=task.id;c.openingNew=one.id;c.openingActive=two.id;c.openingDone=three.id;
+        var data=new CompoundTag();var states=new CompoundTag();data.put("QiyingQuest",states);
+        var book=new QuestLogic(states,new CompoundTag(),java.util.UUID.randomUUID(),c,key->0).global(catalog,new CompoundTag(),key->false);
+        check(book.resolve(c.opening)==one && book.accept(task) && book.resolve(c.opening)==two,"Task opening while active");
+        book.advance(task,g->true,3);
+        check(book.resolve(c.opening)==two && book.complete(task,g->{}) && book.resolve(c.opening)==three,"Ready versus handed in");
+        var previous=java.util.Map.of(task.id,task.progressKey);
+        var renamed=NpcConfig.JSON.fromJson(NpcConfig.JSON.toJson(task),NpcConfig.Quest.class);renamed.id="renamed";
+        catalog.replace(List.of(renamed));c.name="独立修改";NpcEdits.rebase(c,previous,catalog);
+        check(c.openingQuest.equals(renamed.id) && c.name.equals("独立修改"),"Concurrent rename does not replace local NPC fields");
+        data.putString(QuestTracker.KEY,task.progressKey);
+        catalog.replace(List.of());catalog.purge(data);NpcEdits.rebase(c,java.util.Map.of(renamed.id,renamed.progressKey),catalog);
+        check(c.openingQuest.isEmpty() && !data.contains(QuestTracker.KEY),"Remove retired opening and tracking");
+        var route=c.route;route.points.add(new NpcRoute.Waypoint(1,2,3));
+        route.shift(new net.minecraft.core.BlockPos(1,1,1),new net.minecraft.core.BlockPos(-4,60,2),"minecraft:overworld");
+        check(route.points.getFirst().equals(new NpcRoute.Waypoint(-4,61,4)),"Shift copied route");
+        System.out.println("Opening stages, category markers, tracking cleanup, concurrent edits, coordinates, scale and reward data passed");
+    }
+
     private static void localFiles() throws Exception {
         var root=java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("."),"npc-assets-");
         try {
@@ -435,7 +478,7 @@ public class EditorChecks {
     }
 
     public static void main(String[] args) throws Exception {
-        for (String tool : java.util.List.of("npc_editor", "npc_pathfinder")) {
+        for (String tool : java.util.List.of("npc_editor", "npc_pathfinder", "npc_guide", "npc_copy")) {
             check(EditorChecks.class.getResource("/data/" + QiyingNpc.MOD_ID + "/recipe/" + tool + ".json") == null,
                 "Unexpected crafting recipe for administrator tool " + tool);
         }
@@ -462,6 +505,6 @@ public class EditorChecks {
         check(c.opening.equals(other.id) && other.options.getFirst().next.isBlank(),"Clear jump");
         check(NpcPreset.values().length==12,"Preset count");
         for(var preset:NpcPreset.values()) testPreset(preset);
-        questChecks(); globalChecks(); chapterChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
+        questChecks(); globalChecks(); chapterChecks(); workflowChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
     }
 }

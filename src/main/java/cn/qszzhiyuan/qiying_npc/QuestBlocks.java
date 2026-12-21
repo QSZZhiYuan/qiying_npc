@@ -11,7 +11,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 
 /** Only nearby, unfinished objectives are sent to their owner. The client never reports progress. */
 final class QuestBlocks {
-    record Mark(long pos,String target,String button,String held,int ticks) {}
+    record Mark(long pos,String target,String button,String held,int ticks,boolean bar) {}
     record Markers(String dimension,List<Mark> marks) {}
     private static final Map<ServerPlayer,Markers> last=new WeakHashMap<>();
     private static final Map<ServerPlayer,Press> presses=new WeakHashMap<>();
@@ -49,8 +49,8 @@ final class QuestBlocks {
                 if(!g.block() || g.point==null || !dim.equals(g.point.dimension) || data.getInt(g.key())>=g.count) continue;
                 BlockPos pos=point(g);
                 if(!pos.closerToCenterThan(p.position(),48) || !p.level().hasChunkAt(pos)) continue;
-                marks.add(g.type.equals("CLICK")?new Mark(pos.asLong(),g.target,g.button,g.held,g.ticks())
-                    :new Mark(pos.asLong(),"","","",0));
+                marks.add(g.type.equals("CLICK")?new Mark(pos.asLong(),g.target,g.button,g.held,g.ticks(),g.progressBar)
+                    :new Mark(pos.asLong(),"","","",0,false));
             }
         });
         var current=new Markers(dim,List.copyOf(marks));

@@ -32,9 +32,23 @@ public final class NpcNetwork {
         @Override public Type<ToServer> type() { return TYPE; }
     }
     static final int MAX_EDITOR=4_000_000;
-    public record Editor(UUID uuid,UUID profile,int revision,int catalog,NpcConfig config,Map<String,String> names,List<QuestCatalog.Chapter> chapters) {}
-    record Draft(int catalog,NpcConfig config,List<QuestCatalog.Chapter> chapters) {}
+    public record Editor(UUID uuid,UUID profile,int revision,int catalog,NpcConfig config,Map<String,String> names,List<QuestCatalog.Chapter> chapters,Map<String,Integer> categories) {}
+    record Draft(int catalog,NpcConfig config,List<QuestCatalog.Chapter> chapters,Map<String,Integer> categories) {}
     record Saved(int npc,int catalog,int entity,UUID uuid) {}
+    private record Base(UUID id,int revision,int catalog,String npc,Map<String,String> keys) {
+        static Base capture(CustomNpc npc,NpcWorld world) {
+            var keys=new HashMap<String,String>();
+            for(var q:world.tasks.list()) keys.put(q.id,q.progressKey);
+            return new Base(npc.getUUID(),world.revision(npc),world.tasks.revision,NpcConfig.JSON.toJson(world.editorCopy(npc)),keys);
+        }
+        boolean matchesAfterCatalogChange(CustomNpc target,NpcWorld world) {
+            var before=NpcConfig.parse(npc);
+            if(before==null) return false;
+            NpcEdits.rebase(before,keys,world.tasks);
+            return NpcConfig.JSON.toJson(before).equals(NpcConfig.JSON.toJson(world.editorCopy(target)));
+        }
+    }
+    private static final Map<ServerPlayer,Base> bases=new WeakHashMap<>();
     private record Upload(UUID id,int revision,StringBuilder data) {}
     private static final Map<ServerPlayer,Upload> uploads=new WeakHashMap<>();
     static void chunks(String json,int size,Consumer<String> output) {
@@ -47,14 +61,14 @@ public final class NpcNetwork {
     }
     public record Scene(UUID uuid, String name, String title, String text, int token, List<String> options, boolean leave, String favor, String sound) {}
     record JournalEntry(UUID profile, int revision, String npc, NpcConfig.Quest quest, QuestLogic.Snapshot progress, Map<String,String> names) {}
-    record Journal(boolean done, int page, int pages, List<JournalEntry> entries, String status, String filter, List<QuestCatalog.ChapterRow> chapters) {}
+    record Journal(boolean done, int page, int pages, List<JournalEntry> entries, String status, String filter, List<QuestCatalog.ChapterRow> chapters,String tracked) {}
     static final UUID EMPTY = new UUID(0,0);
     private static final int PAGE_SIZE = 6;
     private record Session(UUID npc, int revision, int catalog, String node, int token, long expires, List<Integer> choices) {}
     private static final Map<ServerPlayer, Session> sessions = new WeakHashMap<>();
     public static Consumer<ToClient> client = ignored -> {};
     static void register(RegisterPayloadHandlersEvent e) {
-        var r = e.registrar("6");
+        var r = e.registrar("7");
         r.playToClient(ToClient.TYPE, ToClient.CODEC, (msg, ctx) -> client.accept(msg));
         r.playToServer(ToServer.TYPE, ToServer.CODEC, (msg, ctx) -> { if (ctx.player() instanceof ServerPlayer p) receive(p,msg); });
     }
@@ -63,16 +77,20 @@ public final class NpcNetwork {
         if (!QiyingNpc.requireOperator(p)) return InteractionResult.FAIL;
         var world = NpcWorld.of(p.server);
         sessions.remove(p);
+        String json=editorJson(world,npc);
+        if(json.length()>MAX_EDITOR) {notify(p,"qiying.too_large");return InteractionResult.FAIL;}
+        NpcDirectory.bind(p,npc,remote);
+        bases.put(p,Base.capture(npc,world));
+        chunks(json,MAX_PANEL,part->PacketDistributor.sendToPlayer(p,new ToClient("editPart",npc.getId(),part)));
+        PacketDistributor.sendToPlayer(p,new ToClient("edit",npc.getId(),""));
+        return InteractionResult.CONSUME;
+    }
+    private static String editorJson(NpcWorld world,CustomNpc npc) {
         var c=world.editorCopy(npc);
         c.quests=world.tasks.list();
         var names=new HashMap<String,String>();
         for(var q:c.quests) describe(world,q,names);
-        String json=NpcConfig.JSON.toJson(new Editor(npc.getUUID(),npc.profile(),world.revision(npc),world.tasks.revision,c,names,world.tasks.chapters()));
-        if(json.length()>MAX_EDITOR) {notify(p,"qiying.too_large");return InteractionResult.FAIL;}
-        NpcDirectory.bind(p,npc,remote);
-        chunks(json,MAX_PANEL,part->PacketDistributor.sendToPlayer(p,new ToClient("editPart",npc.getId(),part)));
-        PacketDistributor.sendToPlayer(p,new ToClient("edit",npc.getId(),""));
-        return InteractionResult.CONSUME;
+        return NpcConfig.JSON.toJson(new Editor(npc.getUUID(),npc.profile(),world.revision(npc),world.tasks.revision,c,names,world.tasks.chapters(),world.tasks.categories()));
     }
     static void start(ServerPlayer p, CustomNpc npc) {
         if (!npc.visibleTo(p) || !npc.isAlive() || npc.isHostile(p)) { notify(p,"qiying.hostile"); return; }
@@ -91,15 +109,20 @@ public final class NpcNetwork {
         return line.validGates(ids);
     }
     private static boolean validReward(ServerPlayer p,NpcConfig.Reward r) {
-        return (r.item.isBlank() || !NpcConfig.stack(r.item,1).isEmpty())
+        return (r.item.isBlank() || !RewardItems.parse(p.registryAccess(),r.item).isEmpty())
             && (r.advancement.isBlank() || p.server.getAdvancements().get(ResourceLocation.parse(r.advancement))!=null);
     }
     static boolean fits(NpcConfig c) {
         String json=NpcConfig.JSON.toJson(c);
         return json.length()<=NpcConfig.MAX_JSON-256 && modifiedUtfLength(json)<=64000;
     }
-    private static String validate(ServerPlayer p,UUID current,NpcConfig c,List<QuestCatalog.Chapter> chapters) {
+    static String validate(ServerPlayer p,UUID current,NpcConfig c,List<QuestCatalog.Chapter> chapters) {
         var world=NpcWorld.of(p.server);
+        for(var stat:c.attributes) {
+            var key=ResourceLocation.tryParse(stat.id);
+            if(key==null || !net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.containsKey(key)) return "qiying.bad_attribute";
+        }
+        if(!c.openingQuest.isEmpty() && c.quest(c.openingQuest)==null) return "qiying.bad_quest";
         var keys=new HashSet<String>();
         var bindings=new HashSet<String>();
         if(!QuestCatalog.validDependencies(c.quests,chapters)) return "qiying.dependency";
@@ -143,9 +166,11 @@ public final class NpcNetwork {
     }
     private static void receive(ServerPlayer p, ToServer msg) {
         if (!p.isAlive()) return;
+        if(msg.kind.startsWith("copy")) {CopyTool.receive(p,msg);return;}
+        if(msg.kind.equals("guide")) {GuideTool.receive(p,msg);return;}
         if (msg.kind.equals("input")) {QuestBlocks.input(p,msg);return;}
         if (msg.kind.equals("journal")) { journal(p,msg.number==2,msg.entity,msg.data,""); return; }
-        if (msg.kind.equals("claim") || msg.kind.equals("abandon")) { journalAction(p,msg); return; }
+        if (msg.kind.equals("claim") || msg.kind.equals("abandon") || msg.kind.equals("track")) { journalAction(p,msg); return; }
         if(msg.kind.equals("route") || msg.kind.equals("routeClose")) {
             RouteTool.receive(p,msg);return;
         }
@@ -183,7 +208,12 @@ public final class NpcNetwork {
                     .keySet().stream().map(Object::toString).sorted().toList());
                 return;
             }
-            if (world.revision(npc) != msg.number) { reject(p,npc,"qiying.stale"); return; }
+            var base=bases.get(p);
+            boolean staleProfile=world.revision(npc)!=msg.number;
+            if(staleProfile && (msg.kind.equals("reset") || msg.kind.equals("delete") || base==null
+                || !base.id.equals(msg.uuid) || base.revision!=msg.number || base.catalog==world.tasks.revision)) {
+                reject(p,npc,"qiying.stale");return;
+            }
             if(msg.kind.equals("reset")) {
                 if(!npc.isRouteSource() && npc.resetHome((net.minecraft.server.level.ServerLevel)npc.level())) send(p,"reset",npc,"");
                 else reject(p,npc,"qiying.reset_blocked");
@@ -208,30 +238,49 @@ public final class NpcNetwork {
             NpcConfig config;
             List<NpcConfig.Quest> tasks;
             List<QuestCatalog.Chapter> chapters;
+            Map<String,Integer> categories;
+            boolean localOnly,refresh;
             try {
                 var draft=NpcConfig.JSON.fromJson(upload.data.toString(),Draft.class);
-                if(draft.catalog()!=world.tasks.revision) {reject(p,npc,"qiying.stale");return;}
-                chapters=draft.chapters();
-                chapters.forEach(QuestCatalog.Chapter::clean);
+                localOnly=draft.chapters()==null && draft.categories()==null;
+                refresh=draft.catalog()!=world.tasks.revision;
                 config=draft.config();
-                tasks=config.quests;
+                if(refresh && (!localOnly || base==null || !base.id.equals(msg.uuid) || base.catalog!=draft.catalog()
+                    || base.revision!=msg.number || staleProfile && !base.matchesAfterCatalogChange(npc,world)) || staleProfile && !refresh) {
+                    reject(p,npc,"qiying.stale");return;
+                }
+                if(localOnly) {
+                    tasks=world.tasks.list();chapters=world.tasks.chapters();categories=world.tasks.categories();
+                    if(refresh) NpcEdits.rebase(config,base.keys,world.tasks);
+                } else {
+                    chapters=draft.chapters();chapters.forEach(QuestCatalog.Chapter::clean);
+                    tasks=config.quests;tasks.forEach(NpcConfig.Quest::clean);
+                    categories=draft.categories();
+                    if(!QuestCatalog.validCategories(categories,tasks)) {reject(p,npc,"qiying.category");return;}
+                }
                 config.quests=new ArrayList<>();
                 config.clean();
                 if(!fits(config)) {reject(p,npc,"qiying.too_large");return;}
-                tasks.forEach(NpcConfig.Quest::clean);
                 config.quests=tasks;
                 String error=validate(p,npc.profile(),config,chapters);
                 if(error==null) error=config.route.validate(config,(net.minecraft.server.level.ServerLevel)npc.level());
                 if(error!=null) {reject(p,npc,error);return;}
                 config.quests=new ArrayList<>();
             } catch(RuntimeException | StackOverflowError bad) {reject(p,npc,"qiying.bad_quest");return;}
-            String error=world.install(source,config,tasks,chapters);
-            if(error!=null) {reject(p,npc,error);return;}
+            if(localOnly) world.update(source,config);
+            else {
+                String error=world.install(source,config,tasks,chapters,categories);
+                if(error!=null) {reject(p,npc,error);return;}
+            }
             // Removing the currently edited route retires the clicked personal actor.
             // Continue the same editor session on its now-shared source.
             var current=npc.isRemoved() && !source.isRemoved()?source:npc;
             if(current!=npc) NpcDirectory.bind(p,current,true);
-            send(p,"saved",npc,new Saved(world.revision(current),world.tasks.revision,current.getId(),current.getUUID()));
+            bases.put(p,Base.capture(current,world));
+            if(refresh) {
+                chunks(editorJson(world,current),MAX_PANEL,part->PacketDistributor.sendToPlayer(p,new ToClient("editPart",current.getId(),part)));
+                PacketDistributor.sendToPlayer(p,new ToClient("editRefresh",npc.getId(),Integer.toString(current.getId())));
+            } else send(p,"saved",npc,new Saved(world.revision(current),world.tasks.revision,current.getId(),current.getUUID()));
             notify(p,"qiying.saved");
         } else if (msg.kind.equals("option") || msg.kind.equals("leave")) {
             var s = sessions.get(p);
@@ -302,7 +351,7 @@ public final class NpcNetwork {
         if(npc.owner()==null) PacketDistributor.sendToPlayersTrackingEntity(npc,msg);
         else if(npc.level().getPlayerByUUID(npc.owner()) instanceof ServerPlayer p) PacketDistributor.sendToPlayer(p,msg);
     }
-    private static void describe(NpcWorld world,NpcConfig.Quest q,Map<String,String> names) {
+    static void describe(NpcWorld world,NpcConfig.Quest q,Map<String,String> names) {
         for(var g:q.goals) {
             if(g.type.equals("TALK")) {
                 var c=world.lookup(UUID.fromString(g.target));
@@ -341,7 +390,7 @@ public final class NpcNetwork {
             var snapshot=QuestEvents.book(p,entry.profile,world.lookup(entry.profile)).inspect(q);
             entries.add(new JournalEntry(entry.profile,entry.revision,entry.npc,q,snapshot,names));
         }
-        PacketDistributor.sendToPlayer(p,new ToClient("journal",0,NpcConfig.JSON.toJson(new Journal(done,page,pages,entries,message,filter,world.tasks.summary(states)))));
+        PacketDistributor.sendToPlayer(p,new ToClient("journal",0,NpcConfig.JSON.toJson(new Journal(done,page,pages,entries,message,filter,world.tasks.summary(states),QuestTracker.tracked(p)))));
     }
     private static void journalAction(ServerPlayer p,ToServer msg) {
         // Both identifiers are normalized keys. Only the first chooses an action target.
@@ -352,10 +401,16 @@ public final class NpcNetwork {
         String message;
         if(q==null || world.tasks.revision!=msg.number || !msg.uuid.equals(QuestCatalog.issuer(bucket(p,"QiyingIssuers"),q))
             || bucket(p,"QiyingQuest").getInt(q.progressKey)!=1) message="任务已变更，请重新确认";
+        else if(msg.kind.equals("track")) {
+            boolean track=!q.progressKey.equals(QuestTracker.tracked(p));
+            QuestTracker.track(p,track?q:null);
+            message=track?"已追踪 · "+q.title:"已取消追踪";
+        }
         else if(msg.kind.equals("abandon")) {
             if(p.isSpectator()) message="旁观模式下无法放弃任务";
             else if(QuestEvents.book(p,msg.uuid,c).abandon(q)) {
                 QuestBlocks.sync(p);
+                QuestTracker.sync(p);
                 message="已放弃 · "+q.title;
             } else message="任务已变更，请重新确认";
         }
@@ -386,6 +441,7 @@ public final class NpcNetwork {
             if(o.action.equals("ACCEPT") && logic.accept(q)) {
                 QuestEvents.location(p);
                 QuestBlocks.sync(p);
+                QuestTracker.accept(p,q);
                 p.displayClientMessage(Component.translatable("qiying.accepted", q.title),false);
             }
             if(bound!=null || o.action.equals("COMPLETE")) {
@@ -429,8 +485,7 @@ public final class NpcNetwork {
     }
     private static void reward(ServerPlayer p, CustomNpc npc, NpcConfig.Reward r) { reward(p,npc.profile(),npc.config,r); }
     private static void reward(ServerPlayer p, UUID profile, NpcConfig config, NpcConfig.Reward r) {
-        var stack = NpcConfig.stack(r.item,r.count);
-        if (!stack.isEmpty() && !p.getInventory().add(stack)) p.drop(stack,false);
+        RewardItems.give(p,r);
         if (r.xp > 0) p.giveExperiencePoints(r.xp);
         var id = ResourceLocation.tryParse(r.advancement);
         if (!r.advancement.isBlank() && id != null) {

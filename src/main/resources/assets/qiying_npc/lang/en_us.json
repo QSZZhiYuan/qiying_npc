@@ -1,7 +1,7 @@
 {
   "item.qiying_npc.npc_editor": "Qiying NPC Editor",
   "entity.qiying_npc.npc": "Qiying NPC",
-  "qiying.no_permission": "Only operators with permission level 2 or higher can use the NPC editor and pathfinding tool.",
+  "qiying.no_permission": "NPC management tools require operator level 2 or higher.",
   "qiying.hostile": "This character is hostile toward you.",
   "qiying.too_large": "Configuration is invalid or too large.",
   "qiying.bad_quest": "Invalid quest ID, reference or item.",
@@ -17,7 +17,7 @@
   "qiying.reputation": "Personal reputation: %s   Faction reputation: %s",
   "qiying.bad_goal": "Duplicate or invalid objective, dimension or coordinates.",
   "qiying.bad_command": "At most 12 commands per option.",
-  "qiying.bad_reward": "Invalid reward item or advancement.",
+  "qiying.bad_reward": "Check reward item components and advancement IDs.",
   "qiying.bad_position": "Invalid destination. Check dimension, height and world border.",
   "qiying.out_of_reach": "Move closer to the NPC or reopen the editor.",
   "item.qiying_npc.npc_pathfinder": "Qiying NPC Pathfinder",
@@ -31,5 +31,9 @@
   "qiying.delivery": "Save the recipient first. Select a free option or an option that submits the same quest.",
   "qiying.dependency": "Check chapter names, missing prerequisites and circular quest or chapter dependencies.",
   "qiying.reset_blocked": "The original position is blocked or unavailable.",
-  "qiying.route_landing": "Both teleport endpoints need solid footing and enough headroom."
+  "qiying.route_landing": "Both teleport endpoints need solid footing and enough headroom.",
+  "item.qiying_npc.npc_guide": "Qiying NPC Guide Tool",
+  "item.qiying_npc.npc_copy": "Qiying NPC Copy Tool",
+  "qiying.bad_attribute": "Check the attribute ID.",
+  "qiying.category": "Invalid quest category or marker color."
 }

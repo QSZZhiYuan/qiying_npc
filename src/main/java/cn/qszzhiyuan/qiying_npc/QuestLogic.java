@@ -112,6 +112,15 @@ final class QuestLogic {
     NpcConfig.Node resolve(String id) {
         var requested=config.node(id);
         if(id.equals(config.opening)) {
+            var task=lookup.apply(config.openingQuest);
+            if(task!=null) {
+                var rule=config.node(switch(state(task)) {
+                    case 1 -> config.openingActive;
+                    case 2 -> config.openingDone;
+                    default -> config.openingNew;
+                });
+                if(rule!=null && visible(rule)) return rule;
+            }
             for(var n:config.dialogue) if(n.intro && n.conditionCount()>0 && visible(n)) return n;
         }
         if(requested!=null && visible(requested)) return requested;

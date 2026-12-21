@@ -20,6 +20,8 @@ import java.util.*;
 
 final class NpcWorld extends SavedData {
     private static final SavedData.Factory<NpcWorld> FACTORY = new SavedData.Factory<>(NpcWorld::new, NpcWorld::load);
+    final CopyTool.Library copies=new CopyTool.Library();
+    final GuideTool.Book guides=new GuideTool.Book();
     final QuestCatalog tasks=new QuestCatalog();
     final RouteActors actors=new RouteActors();
     private final Map<UUID, Entry> profiles = new LinkedHashMap<>();
@@ -34,7 +36,7 @@ final class NpcWorld extends SavedData {
     static NpcWorld of(MinecraftServer server) { return server.overworld().getDataStorage().computeIfAbsent(FACTORY, "qiying_npcs"); }
     static NpcWorld load(CompoundTag root, HolderLookup.Provider access) {
         var world = new NpcWorld();
-        world.tasks.load(root);
+        world.tasks.load(root);world.guides.load(root);world.copies.load(root);
         var profiles = root.getCompound("Profiles");
         for (String id : new TreeSet<>(profiles.getAllKeys())) {
             var t = profiles.getCompound(id); var c = NpcConfig.parse(t.getString("Config"));
@@ -56,7 +58,7 @@ final class NpcWorld extends SavedData {
         return world;
     }
     @Override public CompoundTag save(CompoundTag root, HolderLookup.Provider access) {
-        tasks.save(root);
+        tasks.save(root);guides.save(root);copies.save(root);
         var profileTag = new CompoundTag();
         profiles.forEach((id, e) -> {
             var t = new CompoundTag(); t.putString("Config", NpcConfig.JSON.toJson(e.config)); t.putInt("Rev", e.revision);
@@ -101,7 +103,7 @@ final class NpcWorld extends SavedData {
                 +"  "+names.get(id)+(id.equals(current.profile())?"（当前）":"")).toList();
     }
     // Prepare every affected profile first. Never publish a partial change to the catalogue.
-    String install(CustomNpc source,NpcConfig edited,List<NpcConfig.Quest> incoming,List<QuestCatalog.Chapter> chapters) {
+    String install(CustomNpc source,NpcConfig edited,List<NpcConfig.Quest> incoming,List<QuestCatalog.Chapter> chapters,Map<String,Integer> categories) {
         var renames=new HashMap<String,String>();
         var removed=new HashSet<String>();
         for(var q:tasks.list()) removed.add(q.id);
@@ -124,7 +126,9 @@ final class NpcWorld extends SavedData {
             }
         }
         if(!NpcConfig.JSON.toJson(tasks.list()).equals(NpcConfig.JSON.toJson(incoming))
-            || !NpcConfig.JSON.toJson(tasks.chapters()).equals(NpcConfig.JSON.toJson(chapters))) tasks.replace(incoming,chapters);
+            || !NpcConfig.JSON.toJson(tasks.chapters()).equals(NpcConfig.JSON.toJson(chapters))
+            || !tasks.categories().equals(categories)) tasks.replace(incoming,chapters,categories);
+        guides.prune(tasks);copies.remap(removed,renames);
         var server=source.level().getServer();
         boolean refresh=false;
         for(var row:changed.entrySet()) {
@@ -140,9 +144,11 @@ final class NpcWorld extends SavedData {
             }
             if(refresh) for(var player:level.players()) level.getChunkSource().move(player);
         }
-        update(source,edited);
+        if(lookup(source.profile())==null || !NpcConfig.JSON.toJson(editorCopy(source)).equals(NpcConfig.JSON.toJson(edited))) update(source,edited);
+        else setDirty();
         if(!removed.isEmpty()) for(var player:server.getPlayerList().getPlayers()) {
             tasks.purge(NpcNetwork.playerData(player));
+            QuestTracker.sync(player);
             QuestBlocks.sync(player);
         }
         return null;
@@ -221,7 +227,7 @@ final class NpcWorld extends SavedData {
     static void join(EntityJoinLevelEvent event) {
         if (event.getEntity() instanceof CustomNpc npc && npc.owner()==null && event.getLevel() instanceof ServerLevel level) {
             var world = of(level.getServer()); var e = world.profiles.get(npc.profile());
-            if(e==null && world.tasks.migrate(npc.profile(),npc.config)) {
+            if(e==null && (world.tasks.migrate(npc.profile(),npc.config) || npc.fromSpawner)) {
                 e=new Entry(npc.config,npc.revision+1,npc.config.unique?npc.getUUID():null);
                 world.profiles.put(npc.profile(),e);
                 world.setDirty();
@@ -303,7 +309,7 @@ final class NpcWorld extends SavedData {
     private static boolean spawn(ServerLevel level, Entry e, UUID profile, UUID id, BlockPos pos, boolean natural) {
         var npc = QiyingNpc.NPC.get().create(level); if (npc == null) return false;
         npc.setUUID(id); npc.profile = profile; npc.revision = e.revision; npc.anchor = pos.immutable(); npc.naturalInstance = natural;
-        npc.configure(e.config,true,true); npc.moveTo(pos.getX()+.5,pos.getY(),pos.getZ()+.5,level.random.nextFloat()*360,0);
+        npc.configure(e.config,true,true); var feet=Ground.home(level,pos); npc.moveTo(feet.x,feet.y,feet.z,level.random.nextFloat()*360,0);
         return level.getWorldBorder().isWithinBounds(pos) && level.noCollision(npc) && level.addFreshEntity(npc);
     }
 }

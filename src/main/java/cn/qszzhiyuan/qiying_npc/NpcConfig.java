@@ -16,7 +16,16 @@ public final class NpcConfig {
     public String name = "旅人", title = "", appearance = "steve";
     public String vanilla = "minecraft:zombie", geometry = "", animation = "", texture = "";
     public boolean boss = false, hideName, hideTitle;
-    public double nameOffset;
+    public double nameOffset, modelScale=1;
+    // An absent field keeps the collision behavior of older worlds.
+    public String pushing;
+    public List<Stat> attributes=new ArrayList<>();
+    public static final class Stat {
+        String id="minecraft:generic.attack_damage";
+        double value;
+        boolean percent;
+        void clean() {id=NpcConfig.id(id);value=bound(value,0,-1000000,1000000);}
+    }
     public boolean rotate = true, facePlayer = true, returnHome, leashImmune = true;
     public int idleSeconds = 0;
     public double yaw;
@@ -62,6 +71,13 @@ public final class NpcConfig {
     public String biomes = "minecraft:plains";
     public int weight = 10, minLight = 0, maxLight = 15;
     public String opening = "start";
+    public String openingQuest="", openingNew="", openingActive="", openingDone="";
+    void clearOpeningQuest() {openingQuest=openingNew=openingActive=openingDone="";}
+    void remapOpening(String old,String id) {
+        if(openingNew.equals(old)) openingNew=id;
+        if(openingActive.equals(old)) openingActive=id;
+        if(openingDone.equals(old)) openingDone=id;
+    }
     public List<Node> dialogue = new ArrayList<>();
     public List<Quest> quests = new ArrayList<>();
     public List<Trade> trades = new ArrayList<>();
@@ -75,7 +91,7 @@ public final class NpcConfig {
     public static final class Reward {
         public String item = "", advancement = "";
         public int count = 1, xp = 0, factionFavor = 0, npcFavor = 0;
-        void clean() { item = id(item); advancement = id(advancement); count = limit(count, 1, 64); xp = limit(xp, 0, 5000);
+        void clean() { item = LegacyIds.migrate(Objects.toString(item,"").strip()); advancement = id(advancement); count = limit(count, 1, 64); xp = limit(xp, 0, 5000);
             factionFavor = limit(factionFavor, -1000, 1000); npcFavor = limit(npcFavor, -1000, 1000); }
     }
     public static final class Loot {
@@ -213,6 +229,7 @@ public final class NpcConfig {
         public int count = 1, radius = 5;
         public String held = "", button = "RIGHT";
         public double seconds;
+        public boolean progressBar=true;
         public Point point;
         public Goal() {}
         Goal(String type, String target, int count) { this.type=type; this.target=target; this.count=count; }
@@ -251,7 +268,9 @@ public final class NpcConfig {
         // Never rename this key. Imported quests retain their original profile:id player data.
         public String progressKey="global:"+java.util.UUID.randomUUID();
         public String recipient="", option="", chapter="";
-        public boolean npcOnly;
+        public boolean npcOnly, startPlaque=true, finishPlaque=true;
+        public String category="";
+        public int marker=-1;
         boolean canSubmit(String npc,String choice) {
             return (recipient.isEmpty() || recipient.equals(npc)) && (option.isEmpty() || option.equals(choice));
         }
@@ -259,20 +278,27 @@ public final class NpcConfig {
         public Reward reward = new Reward();
         void clean() { id = key(id); title = text(title, 64); description = text(description, 320);
             recipient=text(recipient,36); option=key(option); chapter=key(chapter);
+            category=text(category,32).strip();
+            if(marker<0 || marker>0xffffff) marker=-1;
             if(!recipient.isEmpty()) npcOnly=true;
             if (goals == null) goals=new ArrayList<>();
             if (item!=null && !item.isBlank()) goals.addFirst(new Goal("ITEM",item,limit(count,1,64)));
             item=""; goals=list(goals,12,Goal::clean);
             if (reward == null) reward = new Reward(); reward.clean(); }
     }
-    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String name, String title, double offset) {}
+    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String name, String title, double offset, float scale) {}
     public Visual visual() { return visual(idle); }
-    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, hideName ? "" : name, hideTitle ? "" : title, nameOffset); }
+    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, hideName ? "" : name, hideTitle ? "" : title, nameOffset,(float)bound(modelScale,1,.1,20)); }
     static List<String> sequence(String group) {
         return java.util.Arrays.stream(text(group,1290).split("[,，]")) .map(String::trim).filter(s -> !s.isEmpty()).limit(8).map(s -> text(s,160)).toList();
     }
     public NpcConfig clean() {
         protection=oneOf(protection,"NORMAL","INVINCIBLE","PLAYERS");
+        if(pushing==null) pushing=switch(protection) { case "INVINCIBLE" -> "NONE";case "PLAYERS" -> "EXCEPT_PLAYERS";default -> "ALL";};
+        pushing=oneOf(pushing,"ALL","NONE","EXCEPT_PLAYERS");
+        attributes=list(attributes,32,Stat::clean);
+        modelScale=bound(modelScale,1,.1,20);
+        openingQuest=key(openingQuest);openingNew=key(openingNew);openingActive=key(openingActive);openingDone=key(openingDone);
         if(route==null) route=new NpcRoute();
         route.clean();
         yaw = Double.isFinite(yaw) ? net.minecraft.util.Mth.wrapDegrees(yaw) : 0;

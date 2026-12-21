@@ -43,7 +43,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     UUID profile;
     int revision;
     BlockPos anchor;
-    boolean naturalInstance;
+    boolean naturalInstance,fromSpawner;
     private String homeDimension="";
     private long returnAt=-1;
     private static final int HOME_TIMEOUT=100;
@@ -79,11 +79,11 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         return !visibleTo(p) || (entityData.get(PROTECTION)&7)!=0;
     }
     private boolean ignorePush(Entity other) {
-        if(!visibleHere() || invincible()) return true;
-        if(other instanceof Player p && (!visibleTo(p) || (entityData.get(PROTECTION)&2)!=0)) return true;
+        if(!visibleHere() || (entityData.get(PROTECTION)&16)!=0) return true;
+        if(other instanceof Player p && (!visibleTo(p) || (entityData.get(PROTECTION)&32)!=0)) return true;
         return other instanceof CustomNpc n && (n.isRouteSource() || !java.util.Objects.equals(n.owner(),owner()));
     }
-    @Override public boolean isPushable() {return visibleHere() && !invincible() && super.isPushable();}
+    @Override public boolean isPushable() {return visibleHere() && (entityData.get(PROTECTION)&16)==0 && super.isPushable();}
     @Override public void push(Entity other) {if(!ignorePush(other)) super.push(other);}
     @Override protected void doPush(Entity other) {if(!ignorePush(other)) super.doPush(other);}
     private boolean blocks(DamageSource src) {
@@ -139,7 +139,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
             return;
         }
         boolean sameLevel=homeDimension.equals(level.dimension().location().toString());
-        Vec3 goal=Vec3.atBottomCenterOf(anchor);
+        Vec3 goal=Ground.home(level,anchor);
         Vec3 delta=goal.subtract(position());
         if(sameLevel && delta.lengthSqr()<=.04) {
             if(returnAt>=0) {
@@ -170,11 +170,11 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     boolean resetHome(ServerLevel level) {
         if(anchor==null) return false;
-        Vec3 goal=Vec3.atBottomCenterOf(anchor);
-        Vec3 delta=goal.subtract(position());
         var dim=net.minecraft.resources.ResourceLocation.tryParse(homeDimension);
         var home=dim==null?level:level.getServer().getLevel(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,dim));
-        if(home==null || !home.getWorldBorder().isWithinBounds(anchor) || !home.noCollision(this,getBoundingBox().move(delta))) return false;
+        if(home==null || !home.getWorldBorder().isWithinBounds(anchor)) return false;
+        Vec3 goal=Ground.home(home,anchor);
+        if(!home.noCollision(this,getBoundingBox().move(goal.subtract(position())))) return false;
         getNavigation().stop();setTarget(null);setLastHurtByMob(null);setDeltaMovement(Vec3.ZERO);fallDistance=0;
         stopRiding();
         if(isLeashed()) dropLeash(true,true);
@@ -219,8 +219,10 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     UUID profile() { return profile == null ? getUUID() : profile; }
     public static AttributeSupplier.Builder attributes() {
-        return Mob.createMobAttributes().add(Attributes.ATTACK_DAMAGE, 3).add(Attributes.MOVEMENT_SPEED, .25)
+        var builder=Mob.createMobAttributes().add(Attributes.ATTACK_DAMAGE, 3).add(Attributes.MOVEMENT_SPEED, .25)
             .add(Attributes.FOLLOW_RANGE, 24).add(Attributes.MAX_HEALTH, 20);
+        net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.holders().forEach(h->{if(!builder.hasAttribute(h)) builder.add(h);});
+        return builder;
     }
     @Override protected void defineSynchedData(SynchedEntityData.Builder builder) {
         super.defineSynchedData(builder);
@@ -268,12 +270,14 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     public boolean isPreview() { return preview; }
     public Component label() { return NpcText.styled(config.name); }
     void configure(NpcConfig c, boolean heal, boolean changeEquipment) {
+        clearStats();
         config = c;
         if(owner()==null) entityData.set(VIEWER,!naturalInstance && c.route.personal()?Optional.empty():Optional.of(NpcNetwork.EMPTY));
         turnTicks=0;
         routeGoal.reset();
         entityData.set(PROTECTION,(byte)((c.protection.equals("INVINCIBLE")?1:c.protection.equals("PLAYERS")?2:0)
-            | (NpcConfig.FRIENDLY.equals(c.faction)?4:0) | (c.leashImmune || owner()!=null || isRouteSource()?8:0)));
+            | (NpcConfig.FRIENDLY.equals(c.faction)?4:0) | (c.leashImmune || owner()!=null || isRouteSource()?8:0)
+            | ("NONE".equals(c.pushing)?16:"EXCEPT_PLAYERS".equals(c.pushing)?32:0)));
         if(!c.returnHome || c.route.enabled()) returnAt=-1;
         if(!c.rotate) turn((float)c.yaw);
         entityData.set(FORCED_YAW,c.rotate?FREE_YAW:(float)c.yaw);
@@ -282,11 +286,31 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         getAttribute(Attributes.MAX_HEALTH).setBaseValue(c.health);
         getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(c.damage);
         getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(c.speed);
+        applyStats();
         setHealth(heal ? getMaxHealth() : Math.min(getHealth(), getMaxHealth()));
         bar.setName(label()); bar.setColor(BossEvent.BossBarColor.valueOf(c.color)); bar.setVisible(c.boss);
         if (changeEquipment) equip(c);
         if (c.noEffects) removeAllEffects();
         getNavigation().stop(); setNoGravity(false); setTarget(null);
+    }
+    private AttributeInstance stat(NpcConfig.Stat stat) {
+        var key=net.minecraft.resources.ResourceLocation.tryParse(stat.id);
+        return key==null?null:net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.getHolder(key).map(this::getAttribute).orElse(null);
+    }
+    private void clearStats() {
+        for(int i=0;i<config.attributes.size();i++) {
+            var inst=stat(config.attributes.get(i));
+            if(inst!=null) inst.removeModifier(QiyingNpc.id("stat_"+i));
+        }
+    }
+    private void applyStats() {
+        for(int i=0;i<config.attributes.size();i++) {
+            var value=config.attributes.get(i);
+            var inst=stat(value);
+            if(inst==null) continue;
+            inst.addTransientModifier(new AttributeModifier(QiyingNpc.id("stat_"+i),value.percent?value.value/100:value.value,
+                value.percent?AttributeModifier.Operation.ADD_MULTIPLIED_BASE:AttributeModifier.Operation.ADD_VALUE));
+        }
     }
     private void equip(NpcConfig c) {
         setItemSlot(EquipmentSlot.HEAD, NpcConfig.stack(c.head, 1)); setItemSlot(EquipmentSlot.CHEST, NpcConfig.stack(c.chest, 1));
@@ -326,7 +350,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         if (fly) {
             getNavigation().stop(); setNoGravity(true);
             Vec3 delta = target.position().add(0, .35, 0).subtract(position());
-            setDeltaMovement(inReach ? getDeltaMovement().scale(.45) : getDeltaMovement().scale(.55).add(delta.normalize().scale(config.speed * .63)));
+            setDeltaMovement(inReach ? getDeltaMovement().scale(.45) : getDeltaMovement().scale(.55).add(delta.normalize().scale(getAttributeValue(Attributes.MOVEMENT_SPEED) * .63)));
         } else {
             setNoGravity(false);
             if (inReach) getNavigation().stop();
@@ -356,8 +380,8 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
             if (getTarget() == null && getLastHurtByMob() != null && tickCount - getLastHurtByMobTimestamp() < 160
                 && distanceToSqr(getLastHurtByMob()) < 32*32 && isHostile(getLastHurtByMob())) setTarget(getLastHurtByMob());
             if (getTarget() == null && config.aggressive) {
-                LivingEntity best = null; double bestD = 24*24;
-                for (LivingEntity other : serverLevel.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(24), this::isHostile)) {
+                LivingEntity best = null; double range=Math.min(128,getAttributeValue(Attributes.FOLLOW_RANGE));double bestD=range*range;
+                for (LivingEntity other : serverLevel.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(range), this::isHostile)) {
                     double d = distanceToSqr(other);
                     if (d < bestD && getSensing().hasLineOfSight(other)) { bestD = d; best = other; }
                 }
@@ -437,6 +461,9 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     @Override protected InteractionResult mobInteract(Player p, InteractionHand hand) {
         if(!visibleTo(p)) return InteractionResult.FAIL;
         if (hand != InteractionHand.MAIN_HAND) return InteractionResult.PASS;
+        if(p.getItemInHand(hand).is(QiyingNpc.COPY.get())) {
+            return p instanceof ServerPlayer sp?CopyTool.open(sp,this,null):InteractionResult.SUCCESS;
+        }
         if(p.getItemInHand(hand).is(QiyingNpc.ROUTER.get())) {
             return p instanceof ServerPlayer sp ? RouteTool.open(sp,this,null) : InteractionResult.SUCCESS;
         }
@@ -454,7 +481,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         tag.putUUID("QiyingProfile", profile()); tag.putInt("QiyingRevision", revision); tag.putBoolean("QiyingNatural", naturalInstance);
         tag.putString("QiyingHomeDimension",homeDimension.isBlank()?level().dimension().location().toString():homeDimension);
         if(config.returnHome && returnAt>=0) tag.putLong("QiyingReturnAt",returnAt);
-        if(config.route.enabled()) writeTravel(tag);
+        if(routeGoal!=null && config.route.enabled()) writeTravel(tag);
         if (anchor != null) tag.putLong("QiyingAnchor", anchor.asLong());
         if (offers != null) MerchantOffers.CODEC.encodeStart(registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), offers).result().ifPresent(nbt -> tag.put("QiyingOffers", nbt));
     }
@@ -462,9 +489,17 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         // Install configured max health before vanilla restores current health.
         naturalInstance = tag.getBoolean("QiyingNatural");
         var c = NpcConfig.parse(tag.getString("QiyingConfig"));
+        // Spawners construct a client-side display entity from NBT. Mob AI goals
+        // exist only on the server, so this instance only needs its appearance.
+        if(level().isClientSide) {
+            super.readAdditionalSaveData(tag);
+            if(c!=null) {config=c;preview(c);}
+            return;
+        }
         if (c != null) configure(c, false, false);
         super.readAdditionalSaveData(tag);
-        if (c != null) configure(c, false, false);
+        fromSpawner=tag.getBoolean("QiyingSpawner");
+        if (c != null) configure(c, fromSpawner, fromSpawner);
         if (tag.hasUUID("QiyingProfile")) profile = tag.getUUID("QiyingProfile");
         revision = tag.getInt("QiyingRevision");
         homeDimension=tag.getString("QiyingHomeDimension");

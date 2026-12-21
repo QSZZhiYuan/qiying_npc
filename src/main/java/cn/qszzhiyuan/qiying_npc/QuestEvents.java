@@ -26,7 +26,7 @@ final class QuestEvents {
     }
     static boolean submit(ServerPlayer p,QuestLogic book,NpcConfig.Quest q) {
         if(p.isSpectator()) return false;
-        return book.complete(q,g->{
+        boolean done=book.complete(q,g->{
             int left=g.count;
             var item=NpcConfig.stack(g.target,1).getItem();
             for(var stack:p.getInventory().items) if(left>0 && stack.is(item)) {
@@ -34,6 +34,8 @@ final class QuestEvents {
             }
             p.getInventory().setChanged();
         });
+        if(done) {QuestBlocks.sync(p);QuestTracker.complete(p,q);}
+        return done;
     }
     static void active(ServerPlayer p,java.util.function.BiConsumer<QuestLogic,NpcConfig.Quest> action) {
         if(!p.isAlive() || p.isSpectator()) return;
@@ -65,7 +67,7 @@ final class QuestEvents {
     }
     static void tick(PlayerTickEvent.Post e) {
         if(e.getEntity() instanceof ServerPlayer p) {
-            if(p.tickCount%10==0) {location(p);QuestBlocks.sync(p);}
+            if(p.tickCount%10==0) {location(p);QuestBlocks.sync(p);QuestTracker.sync(p);}
             QuestBlocks.tick(p);
         }
     }

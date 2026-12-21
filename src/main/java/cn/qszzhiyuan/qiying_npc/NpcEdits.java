@@ -14,10 +14,24 @@ final class NpcEdits {
         }
     }
 
+    // Rebase an NPC-only edit on the latest global catalogue, matching by
+    // stable identity so a reused task ID never attaches to an unrelated quest.
+    static void rebase(NpcConfig config,java.util.Map<String,String> original,QuestCatalog current) {
+        var removed=new java.util.HashSet<String>();
+        var renamed=new java.util.HashMap<String,String>();
+        original.forEach((id,key)->{
+            var task=current.byKey(key);
+            if(task==null) removed.add(id);
+            else if(!task.id.equals(id)) renamed.put(id,task.id);
+        });
+        detach(config,removed);remap(config,renamed);
+    }
+
     // Apply simultaneous renames once, including swaps between two task IDs.
     static boolean remap(NpcConfig c,java.util.Map<String,String> ids) {
-        boolean changed=ids.containsKey(c.route.quest);
-        if(changed) c.route.quest=ids.get(c.route.quest);
+        boolean changed=ids.containsKey(c.openingQuest);
+        if(changed) c.openingQuest=ids.get(c.openingQuest);
+        if(ids.containsKey(c.route.quest)) {c.route.quest=ids.get(c.route.quest);changed=true;}
         for(var n:c.dialogue) {
             changed|=remapLine(n,ids);
             for(var o:n.options) {
@@ -42,6 +56,7 @@ final class NpcEdits {
         if (task) {
             c.quest(old).id=id;
             for(var q:c.quests) for(var g:q.goals) if(g.type.equals("QUEST") && g.target.equals(old)) g.target=id;
+            if(c.openingQuest.equals(old)) c.openingQuest=id;
             if(c.route.quest.equals(old)) c.route.quest=id;
             for(var n:c.dialogue) {
                 changeGate(n,old,id);
@@ -49,7 +64,7 @@ final class NpcEdits {
             }
         }
         else {
-            c.node(old).id=id;
+            c.node(old).id=id; c.remapOpening(old,id);
             if (old.equals(c.opening)) c.opening=id;
         }
         for (var n:c.dialogue) for (var o:n.options) {
@@ -60,7 +75,7 @@ final class NpcEdits {
     }
 
     static void deleteNode(NpcConfig c, NpcConfig.Node target) {
-        c.dialogue.remove(target);
+        c.dialogue.remove(target); c.remapOpening(target.id,"");
         if (target.id.equals(c.opening)) c.opening=c.dialogue.isEmpty()?"":c.dialogue.getFirst().id;
         for (var n:c.dialogue) for (var o:n.options) if (target.id.equals(o.next)) o.next="";
     }
@@ -72,6 +87,7 @@ final class NpcEdits {
     }
     static boolean detach(NpcConfig c,java.util.Set<String> removed) {
         boolean changed=false;
+        if(removed.contains(c.openingQuest)) { c.clearOpeningQuest();changed=true; }
         if(removed.contains(c.route.quest)) {
             c.route.quest="";
             if(c.route.personal()) c.route.mode="OFF";
