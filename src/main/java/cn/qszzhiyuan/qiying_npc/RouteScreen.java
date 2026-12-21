@@ -11,7 +11,7 @@ final class RouteScreen extends Screen {
     private static final String[] MODES={"OFF","PATROL","ROAM","QUEST"};
     private static final String[] LABELS={"停留","定点巡逻","范围漫游","任务往返"};
     private static final String[] STAGES={"ACTIVE","READY","INCOMPLETE","DONE"};
-    private static final String[] TRIGGERS={"接取去 B，完成回 A","达标待交付","已接取未达标","交付后常驻 B"};
+    private static final String[] TRIGGERS={"接取去 B，完成回 A","达标待交付","已接取未达标","完成后常驻 B"};
     final int entity;
     private final RouteTool.Panel data;
     private final NpcRoute r;
@@ -77,13 +77,15 @@ final class RouteScreen extends Screen {
         int limit=Math.max(1,(h-81)/21),pages=(options.size()+limit-1)/limit;
         taskPage=Math.clamp(taskPage,0,pages-1);
         button(x+9,y+25,64,"‹ 返回",()->{motionPicker=0;layout();});
-        label(x+81,y+25,w-160,(motionPicker==1?"到达 B 播放一次":"B 点待机")+"  "+(taskPage+1)+"/"+pages);
+        String selectedClip=motionPicker==1?r.arrival:motionPicker==2?r.idleB:r.idleA;
+        label(x+81,y+25,w-160,(motionPicker==1?"到达 B 播放一次":motionPicker==2?"B 点待机":"A 点待机")+"  "+(taskPage+1)+"/"+pages);
         button(x+w-66,y+25,26,"‹",()->{taskPage--;layout();}).active=taskPage>0;
         button(x+w-36,y+25,26,"›",()->{taskPage++;layout();}).active=taskPage+1<pages;
         for(int i=0;i<limit && taskPage*limit+i<options.size();i++) {
             String value=options.get(taskPage*limit+i);
-            button(x+10,y+49+i*21,w-20,value.isEmpty()?(motionPicker==1?"无动作":"沿用普通待机"):NpcEditorScreen.display(value),()->{
-                if(motionPicker==1) r.arrival=value; else r.idleB=value;
+            String text=value.isEmpty()?(motionPicker==1?"无动作":"沿用 AI 待机"):NpcEditorScreen.display(value);
+            button(x+10,y+49+i*21,w-20,(selectedClip.equals(value)?"◆ ":"")+text,()->{
+                if(motionPicker==1) r.arrival=value; else if(motionPicker==2) r.idleB=value; else r.idleA=value;
                 motionPicker=0;layout();
             });
         }
@@ -111,7 +113,7 @@ final class RouteScreen extends Screen {
         }
         int top=y+46,bottom=y+h-36,left=x+8,lw=(w-19)*42/100,right=left+lw+4,rw=w-lw-20;
         boolean wander=r.mode.equals("ROAM");
-        int listEnd=bottom-(r.personal()?21:0);
+        int listEnd=bottom-(r.personal()?42:0);
         per=Math.max(1,(listEnd-top-45)/20);
         selected=Math.clamp(selected,0,r.points.size()-1);
         scroll=Math.clamp(scroll,0,Math.max(0,r.points.size()-per));
@@ -128,10 +130,12 @@ final class RouteScreen extends Screen {
             button(left+4,top+23+(i-scroll)*20,lw-8,(i==selected?"◆ ":"")+tag+"  "+r.points.get(i).label(),()->{selected=j;layout();});
         }
         if(r.personal()) {
+            button(left+4,listEnd-21,lw-8,"抵达 B · "+NpcEditorScreen.display(r.arrival),()->{motionPicker=1;taskPage=0;layout();})
+                .setTooltip(Tooltip.create(Component.literal("抵达 B 后播放一次，再进入 B 点待机。选无动作可直接切换。")));
             int cell=(lw-9)/2;
-            button(left+4,listEnd-21,cell-1,(!r.instant()?"◆ ":"")+"步行",()->{r.travel="WALK";layout();})
+            button(left+4,listEnd,cell-1,(!r.instant()?"◆ ":"")+"步行",()->{r.travel="WALK";layout();})
                 .setTooltip(Tooltip.create(Component.literal("去程依次走过路点，返程沿原路走回。离开模拟范围会暂停。")));
-            button(left+5+cell,listEnd-21,lw-9-cell,(r.instant()?"◆ ":"")+"瞬移",()->{r.travel="TELEPORT";layout();})
+            button(left+5+cell,listEnd,lw-9-cell,(r.instant()?"◆ ":"")+"瞬移",()->{r.travel="TELEPORT";layout();})
                 .setTooltip(Tooltip.create(Component.literal("在 A、B 点之间直接瞬移，跳过中间路点。")));
         }
         button(left+4,bottom-21,lw-8,"＋ 加入脚下位置",this::append).active=r.points.size()<NpcRoute.MAX;
@@ -152,10 +156,18 @@ final class RouteScreen extends Screen {
             int k=Math.max(0,Arrays.asList(STAGES).indexOf(r.stage));
             var trigger=button(l,row+82,b,TRIGGERS[k]+" ›",()->{r.stage=STAGES[(k+1)%STAGES.length];layout();});
             if(k==0) trigger.setTooltip(Tooltip.create(Component.literal("接取后前往 B，达标待交付时留在 B，提交完成后返回 A。点击切换条件。")));
-            button(l,row+102,half-1,"到达 · "+NpcEditorScreen.display(r.arrival),()->{motionPicker=1;taskPage=0;layout();});
-            button(l+half+1,row+102,half-1,"待机 · "+(r.idleB.isEmpty()?"沿用":NpcEditorScreen.display(r.idleB)),()->{motionPicker=2;taskPage=0;layout();});
-            if(row+139<bottom) label(l,row+122,b,r.instant()?"瞬移往返 · 仅使用 A、B 两点":"步行往返 · 按路点顺序原路返回");
-            if(row+157<bottom) label(l,row+140,b,"到达 B 后先播放动作，再切换待机。");
+            if(k==3) trigger.setTooltip(Tooltip.create(Component.literal("交付前留在 A，完成后前往 B。重复接取时继续留在 B，重置任务后回 A。")));
+            for(int i=0;i<2;i++) {
+                boolean atB=i==1;
+                String title=atB?"B 点待机":"A 点待机";
+                String value=NpcEditorScreen.display(r.idleAt(atB,"沿用 AI"));
+                button(l+i*(half+1),row+102,half-1,(b<202?(atB?"B · ":"A · "):title+" · ")+value,
+                    ()->{motionPicker=atB?2:3;taskPage=0;layout();})
+                    .setTooltip(Tooltip.create(Component.literal(title+" · "+value+"，留空时沿用 AI 页的待机设置。")));
+            }
+            if(row+139<bottom) label(l,row+122,b,k==3?"完成任务后"+(r.instant()?"瞬移":"步行")+"到 B，抵达后切换待机。":
+                r.instant()?"瞬移往返 · 仅使用 A、B 两点":"步行往返 · 按路点顺序原路返回");
+            if(row+157<bottom) label(l,row+140,b,"未单独设置的待机沿用 AI 页配置。");
         } else if(r.enabled()) {
             if(wander) number(l,row+62,b,"A 点半径（格）",r.radius,1,48,i->r.radius=i);
             else button(l,row+62,b,r.loop?"循环 · B 到 A ›":"折返 · 原路返回 ›",()->{r.loop=!r.loop;layout();});
@@ -198,7 +210,7 @@ final class RouteScreen extends Screen {
         RpgUi.desk(g,width,height);RpgUi.frame(g,x,y,w,h);
         RpgUi.art(g,"seal",x+7,y+4,16,16,16,16);
         g.drawString(font,font.plainSubstrByWidth("寻路  ·  "+data.name(),w-38),x+27,y+8,RpgUi.GOLD,false);
-        String hint=status.isBlank()?(r.personal()?(r.instant()?"瞬移往返":"步行往返"):"潜行右键取点"):status;
+        String hint=status.isBlank()?(r.personal()?(r.instant()?"瞬移":"步行")+(r.stage.equals("DONE")?" A → B":"往返"):"潜行右键取点"):status;
         int space=w-139-Math.min(108,w/3);
         RpgUi.center(g,font.plainSubstrByWidth(hint,space),x+Math.min(108,w/3)+14+space/2,y+h-20,status.isBlank()?RpgUi.MINT:0xff8e221b);
         if(font.width(hint)>space && my>=y+h-34) setTooltipForNextRenderPass(Component.literal(hint));

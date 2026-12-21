@@ -42,7 +42,21 @@ final class NpcLabels {
         return key==null?id:BuiltInRegistries.BLOCK.getOptional(key).map(b->b.getName().getString()).orElse(id);
     }
     static String goal(NpcConfig.Goal goal,Map<String,String> names) {
-        return switch(goal.type) {
+        return goal.hint.isBlank()?generated(goal,names):goal.hint;
+    }
+    static String score(NpcConfig.Goal goal,int count,int elapsed) {
+        if(!goal.waiting() && !goal.stay()) return count+"/"+goal.count;
+        if(goal.days()) return elapsed+"/"+goal.timeValue+" 天";
+        if(goal.duration()<60) return elapsed+"/"+goal.duration()+" 秒";
+        return clock(elapsed)+"/"+clock(goal.duration());
+    }
+    private static String clock(int seconds) {
+        return (seconds/60)+":"+(seconds%60<10?"0":"")+(seconds%60);
+    }
+    static String generated(NpcConfig.Goal goal,Map<String,String> names) {
+        String duration=goal.timeValue+(goal.timeUnit.equals("MINUTES")?" 分钟":" 秒");
+        String label=switch(goal.type) {
+            case "WAIT" -> (goal.realTime?"现实":"游戏")+(goal.days()?" · 等到第 "+goal.timeValue+" 天":" · 等待 "+duration);
             case "CRAFT" -> "合成 · "+item(goal.target);
             case "ADVANCEMENT" -> "达成进度 · "+names.getOrDefault("adv:"+goal.target,goal.target);
             case "QUEST" -> "完成任务 · "+names.getOrDefault("quest:"+goal.target,goal.target);
@@ -67,5 +81,6 @@ final class NpcLabels {
             }
             default -> "未设置";
         };
+        return goal.stay()?label+" · 连续停留 "+duration:label;
     }
 }

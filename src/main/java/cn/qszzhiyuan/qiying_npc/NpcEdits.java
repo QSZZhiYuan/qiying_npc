@@ -55,7 +55,10 @@ final class NpcEdits {
         if (task ? c.quest(id)!=null : c.node(id)!=null) return "此编号已使用";
         if (task) {
             c.quest(old).id=id;
-            for(var q:c.quests) for(var g:q.goals) if(g.type.equals("QUEST") && g.target.equals(old)) g.target=id;
+            for(var q:c.quests) {
+                if(q.followUp.equals(old)) q.followUp=id;
+                for(var g:q.goals) if(g.type.equals("QUEST") && g.target.equals(old)) g.target=id;
+            }
             if(c.openingQuest.equals(old)) c.openingQuest=id;
             if(c.route.quest.equals(old)) c.route.quest=id;
             for(var n:c.dialogue) {
@@ -82,7 +85,10 @@ final class NpcEdits {
 
     static void deleteQuest(NpcConfig c, NpcConfig.Quest target) {
         c.quests.remove(target);
-        for(var q:c.quests) q.goals.removeIf(g->g.type.equals("QUEST") && g.target.equals(target.id));
+        for(var q:c.quests) {
+            if(q.followUp.equals(target.id)) q.followUp="";
+            q.goals.removeIf(g->g.type.equals("QUEST") && g.target.equals(target.id));
+        }
         detach(c,java.util.Set.of(target.id));
     }
     static boolean detach(NpcConfig c,java.util.Set<String> removed) {

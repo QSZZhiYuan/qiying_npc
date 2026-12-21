@@ -30,6 +30,7 @@ public final class NpcClient {
     @SubscribeEvent public static void packs(net.neoforged.neoforge.event.AddPackFindersEvent e) { LocalPack.register(e); }
     @SubscribeEvent public static void register(EntityRenderersEvent.RegisterRenderers e) {
         e.registerEntityRenderer(QiyingNpc.NPC.get(), Renderer::new);
+        e.registerEntityRenderer(QiyingNpc.SEAT.get(),net.minecraft.client.renderer.entity.NoopRenderer::new);
         NpcNetwork.client = NpcClient::open;
     }
     static final net.minecraft.client.KeyMapping JOURNAL=new net.minecraft.client.KeyMapping("祈樱 · 任务日志",org.lwjgl.glfw.GLFW.GLFW_KEY_J,"key.categories.gameplay");
@@ -49,13 +50,19 @@ public final class NpcClient {
             while(JOURNAL.consumeClick()) if(mc.screen==null && mc.player!=null) QuestScreen.request(false,0);
         }
     }
+    private static double duration(CustomNpc npc,String name) {
+        if(npc.visual().appearance().equals("vanilla")) return 0;
+        var id=animation(npc.visual());
+        var file=id==null?null:GeckoLibCache.getBakedAnimations().get(id);
+        var clip=file==null?null:file.animations().get(name);
+        if(clip==null) return 0;
+        return Double.isFinite(clip.length()) && clip.length()>0?Math.min(clip.length(),1200):20;
+    }
     private static void animate(CustomNpc npc,String group) {
         for(String name:NpcConfig.sequence(group)) {
             if(name.startsWith("@")) { npc.enqueue(name,20); continue; }
-            if(npc.visual().appearance().equals("vanilla")) continue;
-            var id=animation(npc.visual()); var file=id==null?null:GeckoLibCache.getBakedAnimations().get(id);
-            var clip=file==null?null:file.animations().get(name);
-            if(clip!=null) npc.enqueue(name,Double.isFinite(clip.length()) && clip.length()>0?(int)Math.ceil(clip.length()):20);
+            var ticks=duration(npc,name);
+            if(ticks>0) npc.enqueue(name,(int)Math.ceil(ticks));
         }
     }
     static net.minecraft.client.resources.sounds.SimpleSoundInstance sound(String value) {
@@ -72,6 +79,13 @@ public final class NpcClient {
         var mc = Minecraft.getInstance();
         switch (packet.kind()) {
             case "markPart","marks" -> QuestBlockClient.receive(packet.data());
+            case "attack" -> {
+                if(mc.level!=null && mc.level.getEntity(packet.entity()) instanceof CustomNpc npc && npc.visibleHere()) {
+                    var hit=NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Strike.class);
+                    double ticks=duration(npc,hit.clip());
+                    if(ticks>0) npc.strike(hit.clip(),ticks,hit.interval());
+                }
+            }
             case "motion" -> { if(mc.level!=null && mc.level.getEntity(packet.entity()) instanceof CustomNpc npc && npc.visibleHere()) animate(npc,packet.data()); }
             case "dirPart" -> {
                 if(packet.entity()==0) directory.clear();
@@ -85,9 +99,19 @@ public final class NpcClient {
             case "dirClose" -> {if(mc.screen instanceof NpcDirectoryScreen) mc.setScreen(null);}
             case "dirError" -> {if(mc.screen instanceof NpcDirectoryScreen s) s.error(packet.data());}
             case "copyPanel" -> mc.setScreen(new CopyScreen(NpcConfig.JSON.fromJson(packet.data(),CopyTool.Panel.class)));
-            case "guidePanel","guidePart","trail" -> GuideScreen.receive(packet.kind(),packet.data());
+            case "guidePanel","guidePart","trail","trailDraft" -> GuideScreen.receive(packet.kind(),packet.data());
+            case "questReset" -> {
+                QuestHud.clearNotices();
+                if(mc.screen instanceof QuestScreen || mc.screen instanceof NpcDialogueScreen) mc.setScreen(null);
+            }
             case "tracking" -> QuestHud.receive(packet.data());
             case "plaque" -> QuestHud.plaque(packet.data());
+            case "journalTick" -> {
+                if(mc.screen instanceof QuestScreen s) {
+                    var fresh=NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Journal.class);
+                    if(s.canRefresh(fresh)) mc.setScreen(new QuestScreen(s,fresh));
+                }
+            }
             case "journal" -> {
                 if(mc.screen==null || mc.screen instanceof QuestScreen)
                     mc.setScreen(new QuestScreen(mc.screen,NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Journal.class)));
@@ -159,6 +183,8 @@ public final class NpcClient {
     static void syncMotions(NpcConfig c) {
         var names = motions(c.visual());
         c.idle = names.stream().filter(s -> s.toLowerCase(java.util.Locale.ROOT).contains("idle")).findFirst().orElse(names.isEmpty() ? "" : names.getFirst());
+        c.ride=names.stream().filter(s->s.toLowerCase(java.util.Locale.ROOT).matches(".*(sit|ride|riding|sitting)$")).findFirst().orElse("");
+        c.attack=names.stream().filter(s->s.toLowerCase(java.util.Locale.ROOT).matches(".*(attack|strike|slash|melee|攻击)[._ -]?[0-9]*$")).findFirst().orElse("");
         c.walk = names.stream().filter(s -> s.toLowerCase(java.util.Locale.ROOT).contains("walk")).findFirst().orElse(c.idle);
     }
     static final class Renderer extends GeoEntityRenderer<CustomNpc> {
@@ -211,11 +237,64 @@ public final class NpcClient {
             float radius=size.width()*npc.visual().scale()/2;
             return frustum.isVisible(npc.getBoundingBox().inflate(radius,0,radius).expandTowards(0,size.height()*npc.visual().scale(),0));
         }
+        private final WeakHashMap<CustomNpc,DialogueTurn> turns=new WeakHashMap<>();
+        private static final class DialogueTurn {
+            float from, start=-1, duration;
+            float angle(CustomNpc npc,float tick,boolean talking) {
+                float time=npc.tickCount+tick;
+                if(talking) {
+                    var viewer=Minecraft.getInstance().player.getPosition(tick);
+                    var at=npc.getPosition(tick);
+                    from=(float)Math.toDegrees(Math.atan2(at.x-viewer.x,viewer.z-at.z));
+                    start=-1;
+                    return from;
+                }
+                float target=net.minecraft.util.Mth.rotLerp(tick,npc.yBodyRotO,npc.yBodyRot);
+                float delta=net.minecraft.util.Mth.wrapDegrees(target-from);
+                if(start<0) {
+                    start=time;
+                    duration=10+Math.abs(delta)/9;
+                }
+                float t=Math.clamp((time-start)/duration,0,1);
+                return t>=1?Float.NaN:from+delta*t*t*(3-2*t);
+            }
+        }
         @Override public void render(CustomNpc npc,float yaw,float tick,PoseStack pose,MultiBufferSource buffers,int light) {
             if(!npc.visibleHere()) return;
+            var mc=Minecraft.getInstance();
+            boolean speaking=!npc.isPreview() && mc.player!=null && mc.screen instanceof NpcDialogueScreen dialog && dialog.faces(npc);
+            var turn=speaking?turns.computeIfAbsent(npc,n->new DialogueTurn()):turns.get(npc);
+            float view=turn==null?Float.NaN:turn.angle(npc,tick,speaking);
+            if(Float.isNaN(view)) {
+                if(turn!=null) turns.remove(npc);
+                renderModel(npc,yaw,tick,pose,buffers,light);
+                return;
+            }
+            // Both GeckoLib and delegated mob renderers read the entity's interpolation fields.
+            float body=npc.yBodyRot, ob=npc.yBodyRotO, head=npc.yHeadRot, oh=npc.yHeadRotO;
+            float rot=npc.getYRot(), old=npc.yRotO, pitch=npc.getXRot(), op=npc.xRotO;
+            try {
+                npc.setYRot(view); npc.yRotO=npc.yBodyRot=npc.yBodyRotO=npc.yHeadRot=npc.yHeadRotO=view;
+                npc.setXRot(0); npc.xRotO=0;
+                renderModel(npc,view,tick,pose,buffers,light);
+            } finally {
+                npc.yBodyRot=body; npc.yBodyRotO=ob; npc.yHeadRot=head; npc.yHeadRotO=oh;
+                npc.setYRot(rot); npc.yRotO=old; npc.setXRot(pitch); npc.xRotO=op;
+            }
+        }
+        private void renderModel(CustomNpc npc,float yaw,float tick,PoseStack pose,MultiBufferSource buffers,int light) {
             float h=VisualAssets.size(npc.visual()).height();
             pose.pushPose();
-            float factor=npc.isPreview()?1:npc.visual().scale();
+            var v=npc.visual();
+            float factor=npc.isPreview()?1:v.scale();
+            var preset=NpcPreset.find(v.geometry());
+            boolean seated=npc.isPassenger() && npc.cue().isEmpty() && v.appearance().equals("geo")
+                && preset!=null && preset.animation.equals(v.animation()) && v.ride().equals("sit");
+            // Position bent knees beyond the front edge of an ordinary block seat.
+            if(seated && npc.getVehicle() instanceof NpcSeat && preset!=NpcPreset.MARCO && preset!=NpcPreset.OTTO) {
+                double angle=Math.toRadians(net.minecraft.util.Mth.rotLerp(tick,npc.yBodyRotO,npc.yBodyRot));
+                pose.translate(-.29*Math.sin(angle),0,.29*Math.cos(angle));
+            }
             pose.scale(factor,factor,factor);
             float wave=(float)Math.sin((npc.tickCount+tick)*.4);
             if(npc.cue().equals("@bow")) pose.mulPose(com.mojang.math.Axis.YP.rotationDegrees(-yaw));
@@ -225,7 +304,9 @@ public final class NpcClient {
             }
             if(npc.cue().equals("@hop")) pose.translate(0,.23*Math.abs(wave),0);
             try { h=factor*drawBody(npc,yaw,tick,pose,buffers,light,h); } finally { pose.popPose(); }
-            var v=npc.visual();
+            if(seated) h-=factor*(preset==NpcPreset.OTTO || preset==NpcPreset.MARCO?5.5f:10f)/16;
+            if(npc.isPassenger() && npc.cue().isEmpty() && v.appearance().equals("steve")
+                && v.ride().equals("animation.steve.sit")) h-=factor*10/16;
             if(npc.isPreview() || npc.isInvisible() || !Minecraft.renderNames() || entityRenderDispatcher.distanceToSqr(npc)>4096 || v.name().isEmpty() && v.title().isEmpty()) return;
             // Occlude both lines together so a wall cannot clip individual letters.
             var mc=Minecraft.getInstance();
@@ -280,6 +361,9 @@ public final class NpcClient {
                     } catch(RuntimeException ex) { failed.put(npc,type); }
                 }
                 if (actor != null && actor.getType() == type) {
+                    // A client-only stand-in must never be added to the real vehicle's passengers.
+                    if(npc.isPassenger() && !actor.isPassenger()) actor.startRiding(new NpcSeat(QiyingNpc.SEAT.get(),npc.level()),true);
+                    if(!npc.isPassenger() && actor.isPassenger()) actor.stopRiding();
                     actor.setPos(npc.position()); actor.tickCount = npc.tickCount; actor.yBodyRot = npc.yBodyRot; actor.yBodyRotO = npc.yBodyRotO;
                     actor.yHeadRot = npc.yHeadRot; actor.yHeadRotO = npc.yHeadRotO; actor.setXRot(npc.getXRot()); actor.xRotO = npc.xRotO;
                     actor.setYRot(npc.getYRot()); actor.yRotO = npc.yRotO; actor.setPose(npc.getPose()); actor.deathTime = npc.deathTime; actor.hurtTime = npc.hurtTime;

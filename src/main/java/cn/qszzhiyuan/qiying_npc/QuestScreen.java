@@ -17,8 +17,11 @@ final class QuestScreen extends Screen {
     QuestScreen(Screen previous,NpcNetwork.Journal data) {
         super(Component.literal("任务日志")); this.data=data;
         parent=previous instanceof QuestScreen old?old.parent:previous;
-        if(previous instanceof QuestScreen old && old.data.page()==data.page() && old.data.done()==data.done() && old.data.filter().equals(data.filter()))
+        if(previous instanceof QuestScreen old && old.data.page()==data.page() && old.data.done()==data.done() && old.data.filter().equals(data.filter())) {
             selected=Math.clamp(old.selected,0,Math.max(0,data.entries().size()-1));
+            if(!old.data.entries().isEmpty() && !data.entries().isEmpty() && old.data.entries().get(old.selected).quest().progressKey.equals(data.entries().get(selected).quest().progressKey))
+                offset=old.offset;
+        }
     }
     static void request(boolean done,int page) {request(done,page,QuestCatalog.ALL);}
     private static void request(boolean done,int page,String filter) {
@@ -29,6 +32,17 @@ final class QuestScreen extends Screen {
         pending=true;
         var entry=data.entries().get(selected);
         PacketDistributor.sendToServer(new NpcNetwork.ToServer(kind,data.page(),entry.profile(),entry.revision(),entry.quest().id+":"+data.filter()));
+    }
+    private int ticks;
+    @Override public void tick() {
+        if(!pending && !confirming && !choosing && !data.done() && !data.entries().isEmpty() && ++ticks%20==0) {
+            var entry=data.entries().get(selected);
+            if(!entry.progress().ready() && entry.quest().goals.stream().anyMatch(g->g.waiting() || g.stay()))
+                PacketDistributor.sendToServer(new NpcNetwork.ToServer("journalTick",data.page(),NpcNetwork.EMPTY,0,data.filter()));
+        }
+    }
+    boolean canRefresh(NpcNetwork.Journal fresh) {
+        return !pending && !confirming && !choosing && !data.done() && data.page()==fresh.page() && data.filter().equals(fresh.filter());
     }
     private void layout() {clearWidgets();setFocused(null);init();}
     @Override public void onClose() {
@@ -89,11 +103,12 @@ final class QuestScreen extends Screen {
         text("章节 · "+chapterName(q.chapter));
         text("类别 · "+(q.category.isEmpty()?"未分类":q.category));
         text("委托人 · "+entry.npc());
+        if(q.repeatable) text("可重复接取");
         if(!q.description.isBlank()) text(q.description);
         for(int i=0;i<q.goals.size();i++) {
             var goal=q.goals.get(i);
             int current=entry.progress().counts().get(i);
-            text((current==goal.count?"◆ ":"◇ ")+NpcLabels.goal(goal,entry.names())+"   "+current+" / "+goal.count);
+            text((current==goal.count?"◆ ":"◇ ")+NpcLabels.goal(goal,entry.names())+"   "+NpcLabels.score(goal,current,entry.progress().elapsed().get(i)));
         }
         if(!q.recipient.isEmpty()) text("交付给 · "+entry.names().getOrDefault(q.recipient,q.recipient)
             +(q.option.isEmpty()?"":" ／ 选择「"+entry.names().getOrDefault(q.option,q.option)+"」"));

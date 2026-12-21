@@ -48,9 +48,8 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     private long returnAt=-1;
     private static final int HOME_TIMEOUT=100;
     private long nextHomePath;
-    private final java.util.LinkedHashSet<UUID> listeners=new java.util.LinkedHashSet<>();
-    private float beforeTalk,returnStart;
-    private int turnTicks,turnDuration;
+    private final java.util.Set<UUID> listeners=new java.util.HashSet<>();
+    private float beforeTalk;
     private RouteGoal routeGoal;
     boolean goingToB;
     void assignOwner(ServerPlayer player) {entityData.set(VIEWER,Optional.of(player.getUUID()));}
@@ -65,10 +64,12 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         var player=level().getPlayerByUUID(owner());
         return player!=null && player.isLocalPlayer();
     }
-    boolean routePaused() {return !listeners.isEmpty() || customer!=null || turnTicks>0 || RouteTool.editing(this);}
+    boolean routePaused() {return isPassenger() || !listeners.isEmpty() || customer!=null || RouteTool.editing(this);}
     boolean visibleTo(Player p) {return !isRouteSource() && (owner()==null || owner().equals(p.getUUID()));}
     @Override public boolean broadcastToPlayer(ServerPlayer p) {return visibleTo(p) && super.broadcastToPlayer(p);}
     @Override public boolean shouldBeSaved() {return owner()==null && super.shouldBeSaved();}
+    @Override public boolean canControlVehicle() {return false;}
+    @Override public boolean saveAsPassenger(CompoundTag tag) {return owner()==null && super.saveAsPassenger(tag);}
     @Override public boolean canUsePortal(boolean passenger) {return !config.route.enabled() && super.canUsePortal(passenger);}
     @Override public boolean isPickable() {return visibleHere() && super.isPickable();}
     @Override public boolean canBeSeenAsEnemy() {return visibleHere() && !invincible() && super.canBeSeenAsEnemy();}
@@ -96,45 +97,31 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     void writeTravel(CompoundTag t) {routeGoal.save(t);}
     void readTravel(CompoundTag t) {routeGoal.load(t);}
     void beginTalk(ServerPlayer p) {
-        if(listeners.isEmpty() && turnTicks==0) beforeTalk=getYRot();
-        turnTicks=0;
-        getNavigation().stop();
-        listeners.remove(p.getUUID());listeners.add(p.getUUID());
+        if(listeners.isEmpty()) beforeTalk=getYRot();
+        if(!isPassenger()) getNavigation().stop();
+        listeners.add(p.getUUID());
     }
     private void turn(float yaw) {
         setYRot(yaw);setYBodyRot(yaw);setYHeadRot(yaw);setXRot(0);
     }
     private void facing(ServerLevel level) {
         float yaw=config.rotate?FREE_YAW:(float)config.yaw;
-        boolean hadAudience=!listeners.isEmpty();
         listeners.removeIf(id->{
             var p=level.getServer().getPlayerList().getPlayer(id);
             return p==null || !NpcNetwork.talking(p,this);
         });
+        // The world keeps the pre-dialogue heading. Only the speaking client turns the model.
         if(!listeners.isEmpty()) {
-            var p=level.getServer().getPlayerList().getPlayer(listeners.getLast());
-            if(config.facePlayer) yaw=(float)Math.toDegrees(Math.atan2(getX()-p.getX(),p.getZ()-getZ()));
-            else if(config.rotate) yaw=beforeTalk;
-        } else {
-            float target=config.rotate?beforeTalk:(float)config.yaw;
-            if(hadAudience && config.facePlayer && entityData.get(FORCED_YAW)!=FREE_YAW) {
-                returnStart=entityData.get(FORCED_YAW);
-                float distance=Math.abs(net.minecraft.util.Mth.wrapDegrees(target-returnStart));
-                turnTicks=turnDuration=distance<.1f?0:Math.round(10+distance/9);
-            }
-            if(turnTicks>0) {
-                float t=1f-(float)--turnTicks/turnDuration;
-                yaw=returnStart+net.minecraft.util.Mth.wrapDegrees(target-returnStart)*t*t*(3-2*t);
-            } else if(routeGoal.moving() || returnAt>=0) yaw=FREE_YAW;
-        }
+            if(config.rotate) yaw=beforeTalk;
+        } else if(routeGoal.moving() || returnAt>=0) yaw=FREE_YAW;
         entityData.set(FORCED_YAW,yaw);
         if(yaw!=FREE_YAW) turn(yaw);
     }
     private void homeTick(ServerLevel level) {
         // A route owns its endpoints and pauses too. Natural copies never follow the manual route.
-        if(!config.returnHome || anchor==null || (!naturalInstance && config.route.enabled())
+        if(isPassenger() || !config.returnHome || anchor==null || (!naturalInstance && config.route.enabled())
             || (getTarget()!=null && getTarget().isAlive())) {
-            if(returnAt>=0 && anchor!=null && anchor.equals(getNavigation().getTargetPos())) getNavigation().stop();
+            if(!isPassenger() && returnAt>=0 && anchor!=null && anchor.equals(getNavigation().getTargetPos())) getNavigation().stop();
             returnAt=-1;
             return;
         }
@@ -155,7 +142,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
             nextHomePath=now;
         }
         if(now<returnAt) {
-            if(!sameLevel || isPassenger()) return;
+            if(!sameLevel) return;
             // Vanilla paths can finish short of the block center. Walk the final step directly.
             if(delta.horizontalDistanceSqr()<.81 && Math.abs(delta.y)<.5) {
                 getNavigation().stop();
@@ -183,7 +170,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         return teleportTo(home,goal.x,goal.y,goal.z,java.util.Set.of(),config.rotate?getYRot():(float)config.yaw,0);
     }
     void atDestination(boolean atB) {
-        var idle=atB && !config.route.idleB.isBlank()?config.route.idleB:config.idle;
+        var idle=owner()==null?config.idle:config.route.idleAt(atB,config.idle);
         entityData.set(VISUAL,NpcConfig.JSON.toJson(config.visual(idle)));
     }
     private int swingDelay, replan;
@@ -197,6 +184,18 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     private final java.util.ArrayDeque<Cue> cues = new java.util.ArrayDeque<>();
     private int remaining;
     private boolean resetMotion;
+    private String strike="";
+    private int strikeTicks;
+    private double strikeSpeed;
+    // Repeated attacks restart immediately. Never queue combat behind dialogue or play it after combat.
+    void strike(String clip,double length,int interval) {
+        int ticks=Math.clamp((int)Math.ceil(length)+1,2,interval);
+        strike=clip;
+        strikeTicks=ticks;
+        strikeSpeed=Math.max(1,length/(ticks-1));
+        idleStart=idleIndex=-1;
+        resetMotion=true;
+    }
     private int idleStart=-1, idleIndex=-1;
     private java.util.List<String> idleClips=java.util.List.of();
     void enqueue(String name,int duration) {
@@ -209,7 +208,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         remaining=cues.isEmpty()?0:cues.getFirst().ticks;
         if (cue().equals("@swing")) swing(InteractionHand.MAIN_HAND,false);
     }
-    String cue() { return cues.isEmpty()?"":cues.getFirst().name; }
+    String cue() { return strikeTicks>0?strike:cues.isEmpty()?"":cues.getFirst().name; }
     public static BiPredicate<CustomNpc, String> canAnimate = (npc, motion) -> false;
 
     public CustomNpc(EntityType<? extends PathfinderMob> t, Level level) {
@@ -242,6 +241,8 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     @Override public AnimatableInstanceCache getAnimatableInstanceCache() { return cache; }
     @Override public void registerControllers(AnimatableManager.ControllerRegistrar registrar) {
         registrar.add(new AnimationController<>(this, "motion", 3, state -> {
+            boolean attacking=strikeTicks>0;
+            state.getController().transitionLength(attacking?0:3).setAnimationSpeed(attacking?strikeSpeed:1);
             if(resetMotion) { state.getController().forceAnimationReset(); resetMotion=false; }
             if(!cue().isBlank() && !cue().startsWith("@") && canAnimate.test(this,cue())) {
                 idleStart=-1;
@@ -250,7 +251,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
             boolean moving=state.isMoving() || cue().equals("@walk");
             String motion=motion(moving);
             if(motion.isBlank() || !canAnimate.test(this,motion)) return PlayState.STOP;
-            if(!moving && visual().idleSeconds()>0 && !(preview && !previewAnimation.isBlank())) {
+            if(!isPassenger() && !moving && visual().idleSeconds()>0 && !(preview && !previewAnimation.isBlank())) {
                 int index=(tickCount-idleStart)/(visual().idleSeconds()*20);
                 if(index!=idleIndex) {state.getController().forceAnimationReset();idleIndex=index;}
                 return state.setAndContinue(RawAnimation.begin().thenPlayAndHold(motion));
@@ -261,6 +262,10 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     public String motion(boolean moving) {
         var v=visual();
         if(preview && !previewAnimation.isBlank()) return previewAnimation;
+        if(isPassenger()) {
+            moving=false;
+            if(!v.ride().isBlank() && canAnimate.test(this,v.ride())) {idleStart=idleIndex=-1;return v.ride();}
+        }
         if(moving) {idleStart=idleIndex=-1;return v.walk();}
         if(idleClips.isEmpty()) return "";
         if(idleStart<0) {idleStart=tickCount;idleIndex=-1;}
@@ -271,9 +276,9 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     public Component label() { return NpcText.styled(config.name); }
     void configure(NpcConfig c, boolean heal, boolean changeEquipment) {
         clearStats();
+        if(!naturalInstance && c.route.personal() && owner()==null && !isRouteSource()) unRide();
         config = c;
         if(owner()==null) entityData.set(VIEWER,!naturalInstance && c.route.personal()?Optional.empty():Optional.of(NpcNetwork.EMPTY));
-        turnTicks=0;
         routeGoal.reset();
         entityData.set(PROTECTION,(byte)((c.protection.equals("INVINCIBLE")?1:c.protection.equals("PLAYERS")?2:0)
             | (NpcConfig.FRIENDLY.equals(c.faction)?4:0) | (c.leashImmune || owner()!=null || isRouteSource()?8:0)
@@ -281,7 +286,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         if(!c.returnHome || c.route.enabled()) returnAt=-1;
         if(!c.rotate) turn((float)c.yaw);
         entityData.set(FORCED_YAW,c.rotate?FREE_YAW:(float)c.yaw);
-        entityData.set(VISUAL, NpcConfig.JSON.toJson(c.visual()));
+        atDestination(false);
         setCustomName(c.hideName ? null : label()); setCustomNameVisible(false);
         getAttribute(Attributes.MAX_HEALTH).setBaseValue(c.health);
         getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(c.damage);
@@ -321,10 +326,10 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         goalSelector.addGoal(0, new FloatGoal(this));
         goalSelector.addGoal(2, new Goal() {
             { setFlags(java.util.EnumSet.of(Flag.MOVE, Flag.LOOK)); }
-            @Override public boolean canUse() { return getTarget() != null && isHostile(getTarget()); }
+            @Override public boolean canUse() { return !isPassenger() && getTarget() != null && isHostile(getTarget()); }
             @Override public boolean canContinueToUse() { return canUse(); }
             @Override public boolean requiresUpdateEveryTick() { return true; }
-            @Override public void stop() { getNavigation().stop(); setNoGravity(false); }
+            @Override public void stop() { if(!isPassenger()) getNavigation().stop(); setNoGravity(false); }
             @Override public void tick() { pursue(); }
         });
         routeGoal=new RouteGoal(this);
@@ -357,14 +362,19 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
             else if (--replan <= 0) { getNavigation().moveTo(target, 1.0); replan = 8; }
         }
         if (inReach && swingDelay <= 0) {
-            swing(InteractionHand.MAIN_HAND); doHurtTarget(target);
             swingDelay = Math.max(2, (int)Math.round(20 / config.attacks));
+            NpcNetwork.attack(this,swingDelay);
+            swing(InteractionHand.MAIN_HAND); doHurtTarget(target);
         }
     }
     @Override public void tick() {
         if(!level().isClientSide && (entityData.get(PROTECTION)&8)!=0 && isLeashed()) dropLeash(true,true);
         if(!visibleHere()) {setDeltaMovement(Vec3.ZERO);return;}
         super.tick();
+        if(strikeTicks>0 && (--strikeTicks==0 || !isAlive())) {
+            strikeTicks=0;
+            resetMotion=true;
+        }
         if (remaining>0 && --remaining==0) { cues.removeFirst(); startCue(); }
         if (!(level() instanceof ServerLevel serverLevel)) {
             float yaw=entityData.get(FORCED_YAW);
@@ -461,6 +471,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     @Override protected InteractionResult mobInteract(Player p, InteractionHand hand) {
         if(!visibleTo(p)) return InteractionResult.FAIL;
         if (hand != InteractionHand.MAIN_HAND) return InteractionResult.PASS;
+        if(p.getItemInHand(hand).is(QiyingNpc.RIDER.get())) return RidingTool.select(p,this);
         if(p.getItemInHand(hand).is(QiyingNpc.COPY.get())) {
             return p instanceof ServerPlayer sp?CopyTool.open(sp,this,null):InteractionResult.SUCCESS;
         }

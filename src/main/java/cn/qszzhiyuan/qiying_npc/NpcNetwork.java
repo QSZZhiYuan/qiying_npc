@@ -59,7 +59,7 @@ public final class NpcNetwork {
             i=end;
         }
     }
-    public record Scene(UUID uuid, String name, String title, String text, int token, List<String> options, boolean leave, String favor, String sound) {}
+    public record Scene(UUID uuid, String name, String title, String text, int token, List<String> options, boolean leave, String favor, String sound, boolean facePlayer) {}
     record JournalEntry(UUID profile, int revision, String npc, NpcConfig.Quest quest, QuestLogic.Snapshot progress, Map<String,String> names) {}
     record Journal(boolean done, int page, int pages, List<JournalEntry> entries, String status, String filter, List<QuestCatalog.ChapterRow> chapters,String tracked) {}
     static final UUID EMPTY = new UUID(0,0);
@@ -68,7 +68,7 @@ public final class NpcNetwork {
     private static final Map<ServerPlayer, Session> sessions = new WeakHashMap<>();
     public static Consumer<ToClient> client = ignored -> {};
     static void register(RegisterPayloadHandlersEvent e) {
-        var r = e.registrar("7");
+        var r = e.registrar("8");
         r.playToClient(ToClient.TYPE, ToClient.CODEC, (msg, ctx) -> client.accept(msg));
         r.playToServer(ToServer.TYPE, ToServer.CODEC, (msg, ctx) -> { if (ctx.player() instanceof ServerPlayer p) receive(p,msg); });
     }
@@ -169,7 +169,9 @@ public final class NpcNetwork {
         if(msg.kind.startsWith("copy")) {CopyTool.receive(p,msg);return;}
         if(msg.kind.equals("guide")) {GuideTool.receive(p,msg);return;}
         if (msg.kind.equals("input")) {QuestBlocks.input(p,msg);return;}
-        if (msg.kind.equals("journal")) { journal(p,msg.number==2,msg.entity,msg.data,""); return; }
+        if (msg.kind.equals("journal") || msg.kind.equals("journalTick")) {
+            journal(p,msg.number==2,msg.entity,msg.data,"",msg.kind);return;
+        }
         if (msg.kind.equals("claim") || msg.kind.equals("abandon") || msg.kind.equals("track")) { journalAction(p,msg); return; }
         if(msg.kind.equals("route") || msg.kind.equals("routeClose")) {
             RouteTool.receive(p,msg);return;
@@ -314,6 +316,10 @@ public final class NpcNetwork {
         if (!root.contains(key)) root.put(key,new net.minecraft.nbt.CompoundTag());
         return root.getCompound(key);
     }
+    static void resetView(ServerPlayer p) {
+        sessions.remove(p);
+        PacketDistributor.sendToPlayer(p,new ToClient("questReset",0,""));
+    }
     static boolean talking(ServerPlayer p,CustomNpc npc) {
         var s=sessions.get(p);
         return npc.visibleTo(p) && s!=null && s.npc.equals(npc.getUUID()) && s.revision==npc.revision && s.catalog==NpcWorld.of(p.server).tasks.revision && !p.hasDisconnected()
@@ -326,7 +332,7 @@ public final class NpcNetwork {
         if(bound!=null) return logic.state(bound)==1 && logic.inspect(bound).ready();
         if(o.action.equals("ACCEPT")) {
             var q=tasks.get(o.quest);
-            return q!=null && logic.unlocked(q);
+            return q!=null && logic.canAccept(q);
         }
         if(!o.action.equals("COMPLETE")) return true;
         var q=tasks.get(o.quest);
@@ -343,11 +349,19 @@ public final class NpcNetwork {
         String playerName=p.getGameProfile().getName();
         send(p,"scene",npc,new Scene(npc.getUUID(),npc.config.name,npc.config.title,n == null ? "…" : NpcText.dialogue(n.text,playerName),token,
             choices.stream().map(i->NpcText.dialogue(n.options.get(i).label,playerName)).toList(),choices.isEmpty() || n.leave,
-            Component.translatable("qiying.reputation",logic.personalFavor(),logic.factionFavor()).getString(),n==null?"":n.sound));
+            Component.translatable("qiying.reputation",logic.personalFavor(),logic.factionFavor()).getString(),n==null?"":n.sound,npc.config.facePlayer));
     }
     static void play(CustomNpc npc,String motions) {
         if(motions.isBlank() || npc.isRouteSource()) return;
-        var msg=new ToClient("motion",npc.getId(),motions);
+        sendMotion(npc,new ToClient("motion",npc.getId(),motions));
+    }
+    record Strike(String clip,int interval) {}
+    static void attack(CustomNpc npc,int interval) {
+        String clip=npc.config.attackClip();
+        if(clip.isBlank() || npc.config.appearance.equals("vanilla") || npc.isRouteSource()) return;
+        sendMotion(npc,new ToClient("attack",npc.getId(),NpcConfig.JSON.toJson(new Strike(clip,interval))));
+    }
+    private static void sendMotion(CustomNpc npc,ToClient msg) {
         if(npc.owner()==null) PacketDistributor.sendToPlayersTrackingEntity(npc,msg);
         else if(npc.level().getPlayerByUUID(npc.owner()) instanceof ServerPlayer p) PacketDistributor.sendToPlayer(p,msg);
     }
@@ -368,12 +382,12 @@ public final class NpcNetwork {
             if(option!=null) names.put(q.option,option.label);
         }
     }
-    private static void journal(ServerPlayer p,boolean done,int requested,String requestedFilter,String message) {
+    private static void journal(ServerPlayer p,boolean done,int requested,String requestedFilter,String message,String kind) {
         var states=bucket(p,"QiyingQuest"); var world=NpcWorld.of(p.server);
         String filter=world.tasks.filter(requestedFilter);
         List<JournalEntry> all=new ArrayList<>();
         for(String key:new TreeSet<>(states.getAllKeys())) {
-            if(states.getInt(key)!=(done?2:1)) continue;
+            if(done?states.getInt(key)!=2:!QuestLogic.active(states.getInt(key))) continue;
             var q=world.tasks.byKey(key); if(q==null || !filter.equals(QuestCatalog.ALL) && !filter.equals(q.chapter)) continue;
             UUID id=QuestCatalog.issuer(bucket(p,"QiyingIssuers"),q);
             var c=world.lookup(id); if(c==null) continue;
@@ -390,7 +404,7 @@ public final class NpcNetwork {
             var snapshot=QuestEvents.book(p,entry.profile,world.lookup(entry.profile)).inspect(q);
             entries.add(new JournalEntry(entry.profile,entry.revision,entry.npc,q,snapshot,names));
         }
-        PacketDistributor.sendToPlayer(p,new ToClient("journal",0,NpcConfig.JSON.toJson(new Journal(done,page,pages,entries,message,filter,world.tasks.summary(states),QuestTracker.tracked(p)))));
+        PacketDistributor.sendToPlayer(p,new ToClient(kind,0,NpcConfig.JSON.toJson(new Journal(done,page,pages,entries,message,filter,world.tasks.summary(states),QuestTracker.tracked(p)))));
     }
     private static void journalAction(ServerPlayer p,ToServer msg) {
         // Both identifiers are normalized keys. Only the first chooses an action target.
@@ -400,7 +414,7 @@ public final class NpcNetwork {
         var q=c==null?null:world.tasks.get(parts[0]);
         String message;
         if(q==null || world.tasks.revision!=msg.number || !msg.uuid.equals(QuestCatalog.issuer(bucket(p,"QiyingIssuers"),q))
-            || bucket(p,"QiyingQuest").getInt(q.progressKey)!=1) message="任务已变更，请重新确认";
+            || !QuestLogic.active(bucket(p,"QiyingQuest").getInt(q.progressKey))) message="任务已变更，请重新确认";
         else if(msg.kind.equals("track")) {
             boolean track=!q.progressKey.equals(QuestTracker.tracked(p));
             QuestTracker.track(p,track?q:null);
@@ -419,8 +433,9 @@ public final class NpcNetwork {
         else {
             reward(p,msg.uuid,c,q.reward); message="已领取 · "+q.title;
             p.displayClientMessage(Component.translatable("qiying.completed",q.title),false);
+            QuestEvents.followUp(p,q);
         }
-        journal(p,false,msg.entity,filter,message);
+        journal(p,false,msg.entity,filter,message,"journal");
     }
     private static void choose(ServerPlayer p, CustomNpc npc, NpcConfig.Node n, NpcConfig.Option o) {
         if(p.isSpectator()) { send(p,"close",npc,""); return; }
@@ -438,17 +453,13 @@ public final class NpcNetwork {
             var q = bound!=null?bound:tasks.get(o.quest);
             var logic=QuestEvents.book(p,npc.profile(),npc.config);
             if(q==null) { show(p,npc,npc.config.opening); return; }
-            if(o.action.equals("ACCEPT") && logic.accept(q)) {
-                QuestEvents.location(p);
-                QuestBlocks.sync(p);
-                QuestTracker.accept(p,q);
-                p.displayClientMessage(Component.translatable("qiying.accepted", q.title),false);
-            }
+            if(o.action.equals("ACCEPT") && !QuestEvents.accept(p,logic,q)) {show(p,npc,n.id);return;}
             if(bound!=null || o.action.equals("COMPLETE")) {
                 if(!q.canSubmit(npc.profile().toString(),o.id) || !QuestEvents.submit(p,logic,q)) {
                     notify(p,logic.state(q)==1?"qiying.requirements":"qiying.not_accepted"); show(p,npc,n.id); return;
                 }
                 reward(p,npc,q.reward); p.displayClientMessage(Component.translatable("qiying.completed",q.title),false);
+                QuestEvents.followUp(p,q);
             }
         }
         play(npc,o.motion);

@@ -29,20 +29,42 @@ final class QuestLogic {
     int personalFavor() { return favor.getInt("npc:"+profile); }
     int factionFavor() { return config.faction.isBlank()?0:favor.getInt("faction:"+config.faction); }
     String key(NpcConfig.Quest q) { return q.progressKey; }
-    int state(NpcConfig.Quest q) { return states.getInt(key(q)); }
+    // Existing worlds use 1 for active and 2 for completed. A replay keeps both bits.
+    static boolean active(int raw) {return (raw&1)!=0;}
+    static boolean completed(int raw) {return (raw&2)!=0;}
+    boolean hasCompleted(String id) {
+        var q=lookup.apply(id);
+        return q!=null && completed(q);
+    }
+    boolean completed(NpcConfig.Quest q) {return completed(states.getInt(key(q)));}
+    int state(NpcConfig.Quest q) { return active(states.getInt(key(q)))?1:completed(q)?2:0; }
+    boolean canAccept(NpcConfig.Quest q) {return state(q)!=1 && (q.repeatable || state(q)==0) && unlocked(q);}
     boolean unlocked(NpcConfig.Quest q) {return catalog==null || catalog.unlocked(q,states);}
     boolean abandon(NpcConfig.Quest q) {
         if(state(q)!=1) return false;
-        states.remove(key(q));
+        if(completed(q)) {
+            states.putInt(key(q),2);
+            var data=progress.getCompound(key(q));
+            if(data.hasUUID("PriorIssuer")) issuers.putUUID(key(q),data.getUUID("PriorIssuer"));
+        } else {
+            states.remove(key(q));
+            issuers.remove(key(q));
+        }
         progress.remove(key(q));
-        issuers.remove(key(q));
         return true;
     }
     boolean accept(NpcConfig.Quest q) {
-        if(state(q)!=0 || !unlocked(q)) return false;
-        states.putInt(key(q),1);
-        issuers.putUUID(key(q),profile);
+        if(!canAccept(q)) return false;
+        boolean replay=completed(q);
         progress.remove(key(q));
+        if(replay) {
+            var data=new CompoundTag();
+            var prior=QuestCatalog.issuer(issuers,q);
+            if(prior!=null) data.putUUID("PriorIssuer",prior);
+            progress.put(key(q),data);
+        }
+        states.putInt(key(q),replay?3:1);
+        issuers.putUUID(key(q),profile);
         return true;
     }
     void advance(NpcConfig.Quest q, Predicate<NpcConfig.Goal> matches) {
@@ -52,7 +74,7 @@ final class QuestLogic {
         if(state(q)!=1) return;
         var data=progress.getCompound(key(q));
         for(var g:q.goals) {
-            if(g.type.equals("ITEM") || g.type.equals("QUEST") || g.type.equals("ADVANCEMENT")) continue;
+            if(g.waiting() || g.stay() || g.type.equals("ITEM") || g.type.equals("QUEST") || g.type.equals("ADVANCEMENT")) continue;
             String id=g.key(); int before=data.getInt(id);
             if(before<g.count && matches.test(g)) {
                 data.putInt(id,Math.min(g.count,before+amount));
@@ -60,25 +82,34 @@ final class QuestLogic {
             }
         }
     }
-    record Snapshot(List<Integer> counts,boolean ready) {}
+    void sample(NpcConfig.Quest q,QuestTimers.Now now,Predicate<NpcConfig.Goal> inside) {
+        if(state(q)!=1) return;
+        var data=progress.getCompound(key(q));
+        for(var g:q.goals) if((g.stay() || g.waiting()) && data.getInt(g.key())==0) {
+            QuestTimers.sample(data,g,now,g.waiting() || inside.test(g));
+            if(!progress.contains(key(q))) progress.put(key(q),data);
+        }
+    }
+    record Snapshot(List<Integer> counts,List<Integer> elapsed,boolean ready) {}
     Snapshot inspect(NpcConfig.Quest q) {
         var data=progress.getCompound(key(q));
-        List<Integer> counts=new ArrayList<>();
+        List<Integer> counts=new ArrayList<>(),elapsed=new ArrayList<>();
         boolean ready=true;
         for(var g:q.goals) {
             int count=state(q)==2?g.count:switch(g.type) {
                 case "ITEM" -> inventory.applyAsInt(g.target);
                 case "QUEST" -> {
                     var required=lookup.apply(g.target);
-                    yield required!=null && state(required)==2?1:0;
+                    yield required!=null && completed(required)?1:0;
                 }
                 case "ADVANCEMENT" -> advancement.test(g.target)?1:0;
                 default -> data.getInt(g.key());
             };
             counts.add(Math.min(g.count,count));
+            elapsed.add(!g.waiting() && !g.stay()?0:count>=g.count?g.duration():QuestTimers.elapsed(data,g));
             if(count<g.count) ready=false;
         }
-        return new Snapshot(counts,ready);
+        return new Snapshot(counts,elapsed,ready);
     }
     boolean complete(NpcConfig.Quest q, Consumer<NpcConfig.Goal> consume) {
         if(state(q)!=1 || !inspect(q).ready) return false;
@@ -105,7 +136,13 @@ final class QuestLogic {
         if(line.factionFavor!=null && line.factionFavor.matches(factionFavor())==any) return any;
         for(int i=0;i<line.questCount();i++) {
             var g=line.condition(i);
-            if(matches(g.gate,g.mask())==any) return any;
+            int mask=g.mask();
+            // Existing generated "new" accept links also offer a fresh round after completion.
+            if(line instanceof NpcConfig.Option o && "ACCEPT".equals(o.action) && o.quest.equals(g.gate) && (mask&1)!=0) {
+                var q=lookup.apply(o.quest);
+                if(q!=null && q.repeatable) mask|=8;
+            }
+            if(matches(g.gate,mask)==any) return any;
         }
         return !any;
     }

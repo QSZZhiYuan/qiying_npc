@@ -15,6 +15,9 @@ final class NpcDialogueScreen extends Screen {
     private int top, visible, offset, page, per, pages, optionX;
     private List<FormattedCharSequence> lines=List.of(),names=List.of(),titles=List.of();
     NpcDialogueScreen(int entity,NpcNetwork.Scene scene) { super(NpcText.styled(scene.name())); this.entity=entity; this.scene=scene; }
+    boolean faces(CustomNpc npc) {
+        return scene.facePlayer() && entity==npc.getId() && scene.uuid().equals(npc.getUUID());
+    }
     @Override protected void init() {
         int w=Math.min(540,width-64);
         visible=Math.clamp(height/105,2,4);

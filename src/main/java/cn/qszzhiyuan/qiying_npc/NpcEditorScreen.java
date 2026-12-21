@@ -47,7 +47,7 @@ final class NpcEditorScreen extends Screen {
     private final Map<String,String> npcNames=new HashMap<>();
     private boolean subpage() { return questDisplay || editingStats || openingRules || condition!=null || goalEdit!=null || effects!=null || dialogueSettings || rewardEdit!=null; }
     private void resetPicker() {
-        stopAudio(); fitting=null; candidate=""; picker=""; clickAt=0; filter=""; dummy=null;
+        stopAudio(); itemPickerReward=null; fitting=null; candidate=""; picker=""; clickAt=0; filter=""; dummy=null;
     }
     private void stopAudio() { if(audition!=null) {minecraft.getSoundManager().stop(audition); audition=null;} }
     @Override public void removed() { stopAudio(); }
@@ -183,7 +183,8 @@ final class NpcEditorScreen extends Screen {
     static String display(String value) {
         return switch(value) {
             case "@bow" -> "鞠躬"; case "@hop" -> "轻跳"; case "@walk" -> "原地行走";
-            case "idle" -> "待机"; case "walk" -> "行走"; case "run" -> "奔跑";
+            case "attack","animation.steve.attack" -> "攻击";
+            case "animation.steve.sit" -> "坐下"; case "idle" -> "待机"; case "walk" -> "行走"; case "run" -> "奔跑";
             case "talk" -> "交谈"; case "interact" -> "互动"; case "lean_wall" -> "倚墙";
             case "salute" -> "敬礼"; case "repair" -> "修理"; case "present" -> "展示"; case "sit" -> "坐下";
             case "" -> "无"; default -> value;
@@ -198,14 +199,14 @@ final class NpcEditorScreen extends Screen {
         if(candidate.equals(id) && fitting!=null && now-clickAt<=400) {
             c.appearance=fitting.appearance; c.vanilla=fitting.vanilla;
             c.geometry=fitting.geometry; c.texture=fitting.texture; c.animation=fitting.animation;
-            c.idle=fitting.idle; c.walk=fitting.walk;
+            c.idle=fitting.idle; c.walk=fitting.walk; c.ride=fitting.ride; c.attack=fitting.attack;
             resetPicker(); previewMotion=""; change(); page=0; relayout(); return;
         }
         candidate=id;
         fitting=NpcConfig.JSON.fromJson(NpcConfig.JSON.toJson(c),NpcConfig.class);
         if(id.equals("@steve")) {
-            fitting.appearance="steve"; fitting.idle="animation.steve.idle"; fitting.walk="animation.steve.walk";
-        } else if(picker.equals("vanilla")) {fitting.appearance="vanilla"; fitting.vanilla=id;}
+            fitting.appearance="steve"; fitting.idle="animation.steve.idle"; fitting.walk="animation.steve.walk"; fitting.ride="animation.steve.sit"; fitting.attack="animation.steve.attack";
+        } else if(picker.equals("vanilla")) {fitting.appearance="vanilla"; fitting.vanilla=id; fitting.attack="";}
         else NpcClient.associate(fitting,id);
         dummy=null; clickAt=net.minecraft.Util.getMillis();
         if(picker.equals("preset")) relayout();
@@ -332,6 +333,8 @@ final class NpcEditorScreen extends Screen {
             num("播放间隔（秒）",()->c.idleSeconds,v->c.idleSeconds=Math.clamp(v,0,3600));
             info("0 为循环，多选时每 5 秒切换。正数按间隔依次播放。");
             act("选择移动动画 · "+c.walk,() -> pick("walk"));
+            act("选择攻击动画 · "+display(c.attackClip()),()->pick("attack"));
+            act("骑乘 / 坐下 · "+(c.ridingClip().isEmpty()?"沿用待机":c.ridingClip()),()->pick("ride"));
             act("仅预览动画",() -> pick("preview"));
         }
     }
@@ -362,7 +365,7 @@ final class NpcEditorScreen extends Screen {
     }
     private boolean dialogueSettings, showOptions;
     private int taskPart;
-    private NpcConfig.Reward rewardEdit;
+    private NpcConfig.Reward rewardEdit, itemPickerReward;
     private MultiLineEditBox longText;
     private int directoryWidth, optionX, listVisible, optionsVisible;
     private String renameDraft;
@@ -755,10 +758,17 @@ final class NpcEditorScreen extends Screen {
                 if(q.recipient.equals(profile.toString())) {pick("handover");targets("options",QuestCatalog.options(c,q.id));}
                 else request("handover","options:"+q.recipient+":"+q.progressKey);
             }).active=directed;
-            button(l,row+44,b,18,directed?"在当前 NPC 生成接取选项 ›":"生成接取与提交选项 ›",()->link("linkQuest"));
-            button(l,row+66,b,18,"生成狩猎示例与交易分支 ›",()->ask(
+            var next=c.quest(q.followUp);
+            int repeatWidth=Math.min(b/2,98);
+            button(l,row+44,b-repeatWidth-3,18,"后续 · "+(next==null?"无":next.title)+"  ›",()->pick("followUp"))
+                .setTooltip(Tooltip.create(Component.literal("交付后自动接取并追踪后续任务。前置章节未完成时会等到解锁。")));
+            button(l+b-repeatWidth,row+44,repeatWidth,18,(q.repeatable?"◆ ":"")+"允许重复接取",()->{
+                q.repeatable=!q.repeatable;change();relayout();
+            }).setTooltip(Tooltip.create(Component.literal("完成后可以再次接取，每轮重新计时、累计目标并发放任务奖励。已解锁章节保留。")));
+            button(l,row+66,b,18,directed?"在当前 NPC 生成接取选项 ›":"生成接取与提交选项 ›",()->link("linkQuest"));
+            button(l,row+88,b,18,"生成狩猎示例与交易分支 ›",()->ask(
                 "生成接取、询问、按进度回答和完成后交易的分支。空任务会加入僵尸、骷髅和村庄目标。仅向 NPC 提交，商品需另配。",()->link("hunt"))).active=!directed;
-            if(bottom>row+103) workspaceLabel(l,row+90,directed?"指定选项仅在达标待交付时出现。":"多个目标需全部完成。");
+            if(bottom>row+125) workspaceLabel(l,row+112,directed?"指定选项仅在达标待交付时出现。":"多个目标需全部完成。");
         } else {
             rewardField(l,row+12,b,q.reward,true);
             number(l,row+34,half,"数量",()->q.reward.count,v->q.reward.count=v,1,64);
@@ -942,6 +952,44 @@ final class NpcEditorScreen extends Screen {
             });
         });
     }
+    private void goalHint(NpcConfig.Goal g) {
+        row("",(p,yy)->{
+            int x=p[0],end=x+p[1];
+            workspaceLabel(x,yy+5,"目标提示");
+            var box=workspaceField(x+45,yy,p[1]-145,"目标提示",()->g.hint,v->g.hint=v,180);
+            box.moveCursorToStart(false);
+            box.setTooltip(Tooltip.create(Component.literal("留空自动生成。自定义文字显示在日志和左侧追踪，进度由系统另算。")));
+            var edit=button(end-97,yy,56,18,"编辑原文",()->{
+                box.setValue(NpcLabels.generated(g,npcNames));box.moveCursorToStart(false);setFocused(box);
+            });
+            var reset=button(end-39,yy,39,18,"还原",()->box.setValue(""));
+            addRenderableOnly((graphics,mx,my,dt)->{
+                edit.active=g.hint.isBlank();reset.active=!edit.active;
+                if(edit.active) box.setHint(Component.literal(font.plainSubstrByWidth(NpcLabels.generated(g,npcNames),box.getInnerWidth())));
+            });
+        });
+    }
+    private void timerFields(NpcConfig.Goal g) {
+        row("",(p,yy)->{
+            int w=p[1]/2;
+            String name=g.days()?"等到第几天":g.waiting()?"等待时长":"连续停留";
+            int label=font.width(name)+6;
+            workspaceLabel(p[0],yy+5,name);
+            var field=workspaceField(p[0]+label,yy,w-label-3,name,()->g.timeValue==0?"":Integer.toString(g.timeValue),
+                v->g.timeValue=v.isBlank()?0:Integer.parseInt(v),6);
+            field.setFilter(v->v.matches("[0-9]{0,6}"));
+            field.setHint(Component.literal(g.waiting()?"至少填 1":"留空即到达"));
+            String[] units=g.waiting()?new String[]{"SECONDS","MINUTES","DAYS"}:new String[]{"SECONDS","MINUTES"};
+            String[] labels={"秒","分钟","第几天"};
+            for(int i=0;i<units.length;i++) {
+                String value=units[i];
+                button(p[0]+w+w*i/units.length,yy,w/units.length-2,18,(g.timeUnit.equals(value)?"◆ ":"")+labels[i],()->{
+                    g.timeUnit=value;change();relayout();
+                });
+            }
+        });
+        if(!g.waiting()) info("留空或 0 表示到达即可。离开或下线会重置未完成的停留时间。");
+    }
     private void goalForm() {
         var g=goalEdit;
         var q=c.quests.get(quest);
@@ -951,23 +999,24 @@ final class NpcEditorScreen extends Screen {
                 q.goals.remove(g); goalEdit=null;page=0;change();relayout();
             }));
         });
-        String[] types={"KILL","ITEM","POSITION","STRUCTURE","BIOME","TALK","CLICK","PLACE","BREAK","CRAFT","ADVANCEMENT","QUEST"};
-        String[] labels={"击杀生物","交付物品","到达坐标","访问结构","到达群系","与 NPC 对话","点击方块","放置方块","破坏方块","合成物品","达成进度","完成任务"};
+        String[] types={"KILL","ITEM","POSITION","STRUCTURE","BIOME","TALK","CLICK","PLACE","BREAK","CRAFT","ADVANCEMENT","QUEST","WAIT"};
+        String[] labels={"击杀生物","交付物品","到达坐标","访问结构","到达群系","与 NPC 对话","点击方块","放置方块","破坏方块","合成物品","达成进度","完成任务","等待"};
         String[] defaults={"minecraft:zombie","minecraft:apple","","#minecraft:village","minecraft:plains","",
-            "minecraft:stone","minecraft:stone","minecraft:stone","minecraft:crafting_table","",""};
+            "minecraft:stone","minecraft:stone","minecraft:stone","minecraft:crafting_table","","",""};
         int typeIndex=Math.max(0,Arrays.asList(types).indexOf(g.type));
         act(choosingType?"‹ 返回目标设置":"目标类型 · "+labels[typeIndex]+"    ▾",()->{choosingType=!choosingType;page=0;relayout();});
         if(choosingType) {
             for(int i=0;i<types.length;i+=3) {
                 int start=i;
                 row("",(p,yy)->{
-                    for(int j=start;j<start+3;j++) {
+                    for(int j=start;j<Math.min(start+3,types.length);j++) {
                         int k=j;
                         button(p[0]+(j-start)*p[1]/3,yy,p[1]/3-2,19,(g.type.equals(types[j])?"◆ ":"")+labels[j],()->{
                             choosingType=false;page=0;
                             if(g.type.equals(types[k])) {relayout();return;}
                             g.type=types[k];g.count=1;g.target=defaults[k];g.point=k==2 || g.block()?here():null;
                             g.seconds=0;g.button="RIGHT";g.held="";
+                            g.timeUnit="SECONDS";g.timeValue=g.waiting()?1:0;g.realTime=true;
                             if(g.block()) {g.point.x=Math.floor(g.point.x);g.point.y=Math.floor(g.point.y);g.point.z=Math.floor(g.point.z);}
                             change();relayout();
                         });
@@ -976,12 +1025,24 @@ final class NpcEditorScreen extends Screen {
             }
             return;
         }
+        goalHint(g);
+        if(g.waiting()) {
+            row("计时依据",(p,yy)->{
+                int half=p[1]/2;
+                button(p[0],yy,half-2,18,(g.realTime?"◆ ":"")+"现实时间",()->{g.realTime=true;change();relayout();});
+                button(p[0]+half,yy,half,18,(!g.realTime?"◆ ":"")+"游戏时间",()->{g.realTime=false;change();relayout();});
+            });
+            timerFields(g);
+            info(g.days()?"接取当天算第 1 天。第 3 天即跨过两次日期分界。":"从接取时开始计时，放弃后再接会重新计时。");
+            info(g.realTime?"按服务器当地时间计算，离线期间也计时。":g.days()?"按主世界清晨换日，睡过夜晚也会跨天。":"按世界运行时间计算，每 20 游戏刻为 1 秒。");
+            return;
+        }
         if(g.block() || g.type.equals("POSITION")) {
             if(g.point==null) g.point=here();
             point(g.point);
         }
         if(g.type.equals("POSITION")) {
-            num("半径（格）",()->g.radius,v->g.radius=Math.clamp(v,1,512));return;
+            num("半径（格）",()->g.radius,v->g.radius=Math.clamp(v,1,512));timerFields(g);return;
         }
         if(g.block()) {
             row("",(p,yy)->{
@@ -1013,13 +1074,14 @@ final class NpcEditorScreen extends Screen {
             }
             return;
         }
-        act("选择目标 ›  "+NpcLabels.goal(g,npcNames),()->{
+        act("选择目标 ›  "+NpcLabels.generated(g,npcNames),()->{
             if(Set.of("TALK","STRUCTURE","ADVANCEMENT").contains(g.type)) request("target",g.type);
             else pick("target");
         });
         field(g.type.equals("TALK")?"NPC 档案编号":g.type.equals("QUEST")?"任务编号":"资源编号",()->g.target,v->g.target=v,220);
         if(g.type.equals("KILL") || g.type.equals("ITEM") || g.type.equals("CRAFT"))
             num("需要数量",()->g.count,v->g.count=Math.clamp(v,1,9999));
+        if(g.location()) timerFields(g);
         if(g.type.equals("TALK")) info("按档案区分同名角色，列表按距离排序。");
         if(g.type.equals("STRUCTURE")) info("任意村庄可用 #minecraft:village");
         if(g.type.equals("ITEM")) act("配置交付 NPC 和对话选项 ›",()->nav(()->{goalEdit=null;taskPart=3;}));
@@ -1070,10 +1132,16 @@ final class NpcEditorScreen extends Screen {
         }
         var caption=new Caption();caption.update(r.item);
         addRenderableOnly((g,mx,my,t)->g.drawString(font,caption.text,left,above?top-12:top+5,caption.color,false));
-        var box=workspaceField(left+indent,top,width-indent-66,"奖励物品",()->r.item,v->{r.item=v;caption.update(v);},RewardItems.LIMIT);
+        int pickWidth=width-indent>=204?56:35;
+        int potionWidth=pickWidth==56?56:35;
+        int pickX=left+width-pickWidth-potionWidth-3;
+        button(pickX,top,pickWidth,18,pickWidth==56?"选择物品":"列表",()->{
+            pick("rewardItem");itemPickerReward=r;
+        }).setTooltip(Tooltip.create(Component.literal("按名称或 ID 搜索物品，选中后可继续填写组件")));
+        var box=workspaceField(left+indent,top,pickX-left-indent-3,"奖励物品",()->r.item,v->{r.item=v;caption.update(v);},RewardItems.LIMIT);
         box.setHint(Component.literal("物品 ID[组件]，数量另填"));
         box.moveCursorToStart(false);
-        button(left+width-63,top,63,18,"治疗药水",()->{
+        button(left+width-potionWidth,top,potionWidth,18,potionWidth==56?"治疗药水":"治疗",()->{
             box.setValue(RewardItems.HEALING);box.moveCursorToStart(false);setFocused(box);
         }).setTooltip(Tooltip.create(Component.literal("填入治疗药水的物品 ID 和组件")));
     }
@@ -1176,6 +1244,7 @@ final class NpcEditorScreen extends Screen {
     private boolean modelPicker() {return picker.equals("geo") || picker.equals("vanilla");}
     private int listRight() {return x+w-5-(modelPicker()?Math.min(185,w/3):0);}
     private String pickName(String value) {
+        if(picker.equals("followUp") && value.isEmpty()) return "不自动接取后续任务";
         if(picker.equals("category")) return value.isEmpty()?"未分类":value;
         if(picker.equals("prerequisite") && value.isEmpty()) return "无前置章节 · 自由接取";
         if(picker.equals("chapter") || picker.equals("chapterFilter") || picker.equals("prerequisite")) return chapterName(value);
@@ -1191,7 +1260,7 @@ final class NpcEditorScreen extends Screen {
         }
         if(picker.equals("idle")) return (NpcConfig.sequence(c.idle).contains(value)?"◆ ":"□ ")+display(value);
         String label=switch(picker) {
-            case "held" -> NpcLabels.item(value);
+            case "held","rewardItem" -> NpcLabels.item(value);
             case "vanilla" -> NpcLabels.entity(value);
             case "geo" -> NpcLabels.model(value);
             case "target" -> switch(goalEdit.type) {
@@ -1243,10 +1312,10 @@ final class NpcEditorScreen extends Screen {
                 default -> List.of();
             };
             case "recipient","handover" -> List.of();
-            case "held" -> {
+            case "held","rewardItem" -> {
                 var items=new ArrayList<>(net.minecraft.core.registries.BuiltInRegistries.ITEM.keySet().stream()
                     .map(Object::toString).filter(v->!v.equals("minecraft:air")).sorted().toList());
-                items.addFirst("");yield items;
+                if(picker.equals("held")) items.addFirst("");yield items;
             }
             case "nodeSound","optionSound" -> {
                 var list=new ArrayList<>(minecraft.getSoundManager().getAvailableSounds().stream().map(Object::toString).sorted(localFirst).toList());
@@ -1260,6 +1329,11 @@ final class NpcEditorScreen extends Screen {
             }
             case "gate" -> c.quests.stream().filter(q->java.util.stream.IntStream.range(0,condition.questCount())
                 .noneMatch(i->(addingGate || i!=gateIndex) && q.id.equals(condition.condition(i).gate))).map(q->q.id+" · "+q.title).toList();
+            case "followUp" -> {
+                var values=new ArrayList<String>();values.add("");
+                for(var q:c.quests) if(q!=c.quests.get(quest)) values.add(q.id+" · "+q.title);
+                yield values;
+            }
             case "bindQuest","openingTask" -> c.quests.stream().map(q->q.id+" · "+q.title).toList();
             default -> { var list=new ArrayList<>(NpcClient.motions(c.visual())); list.addFirst(""); yield list; }
         };
@@ -1272,8 +1346,13 @@ final class NpcEditorScreen extends Screen {
                 boolean selected=!candidate.isEmpty() && candidate.equals(value);
                 g.fill(x+5,yy,right,yy+15,selected?0xff285647:hover?0xfff9e8bc:i%2==0?RpgUi.PANEL:RpgUi.PANEL_DARK);
                 String label=pickName(value);
-                g.drawString(font,font.plainSubstrByWidth(label,right-x-14),x+9,yy+4,selected?RpgUi.IVORY:hover?GOLD:RpgUi.TEXT,false);
-                if(hover && font.width(label)>right-x-14) setTooltipForNextRenderPass(Component.literal(label));
+                int textX=x+9;
+                if(picker.equals("rewardItem")) {
+                    g.renderItem(NpcConfig.stack(value,1),textX,yy);
+                    textX+=19;
+                }
+                g.drawString(font,font.plainSubstrByWidth(label,right-textX-5),textX,yy+4,selected?RpgUi.IVORY:hover?GOLD:RpgUi.TEXT,false);
+                if(hover && font.width(label)>right-textX-5) setTooltipForNextRenderPass(Component.literal(label));
             }
             if(list.isEmpty()) RpgUi.center(g,picker.equals("bindQuest") && c.quests.isEmpty()?"请先在任务页新建任务":"没有匹配的条目",(x+right)/2,y+68,GOLD);
         });
@@ -1326,6 +1405,11 @@ final class NpcEditorScreen extends Screen {
                         if(parts.length>1 && goalEdit.type.equals("QUEST")) npcNames.put("quest:"+parts[0],parts[1]);
                     }
                     case "held" -> goalEdit.held=value;
+                    case "rewardItem" -> {
+                        String original=itemPickerReward.item;
+                        int bracket=original.indexOf('[');
+                        if(bracket<0 || !value.equals(original.substring(0,bracket).trim())) itemPickerReward.item=value;
+                    }
                     case "recipient" -> {
                         var q=c.quests.get(quest); q.npcOnly=true;
                         String id=value.split(" · ",2)[0];
@@ -1352,6 +1436,7 @@ final class NpcEditorScreen extends Screen {
                         tab=3;node=c.dialogue.indexOf(target);nodeScroll=node;
                         opt=-1;showOptions=true;optionScroll=target.options.size();page=0;
                     }
+                    case "followUp" -> c.quests.get(quest).followUp=value.split(" · ",2)[0];
                     case "openingTask" -> c.openingQuest=value.split(" · ",2)[0];
                     case "introNew" -> c.openingNew=value.split(" · ",2)[0];
                     case "introActive" -> c.openingActive=value.split(" · ",2)[0];
@@ -1373,8 +1458,10 @@ final class NpcEditorScreen extends Screen {
                         status="已选 "+selectedClips.size()+" / 8 · 点击完成返回";return true;
                     }
                     case "walk" -> c.walk=value;
+                    case "ride" -> c.ride=value;
+                    case "attack" -> c.attack=value;
                 }
-                if (picker.equals("preview") || picker.equals("idle") || picker.equals("walk")) previewMotion=value;
+                if (picker.equals("preview") || picker.equals("idle") || picker.equals("walk") || picker.equals("ride") || picker.equals("attack")) previewMotion=value;
                 if (!picker.equals("preview")) change(); resetPicker(); relayout(); return true;
             }
         }
@@ -1438,7 +1525,8 @@ final class NpcEditorScreen extends Screen {
             Set<String> keys=new HashSet<>();
             for(var g:q.goals) {
                 if(!keys.add(g.key())) {status=q.title+" · 目标重复，请合并数量";return;}
-                if(!g.type.equals("POSITION") && g.target.isBlank()) {status=q.title+" · 请先选择任务目标";return;}
+                if(g.waiting() && g.timeValue<1) {status=q.title+" · 等待时间或天数至少为 1";return;}
+                if(!g.waiting() && !g.type.equals("POSITION") && g.target.isBlank()) {status=q.title+" · 请先选择任务目标";return;}
             }
         }
         for(var n:c.dialogue) for(var o:n.options) {
@@ -1450,7 +1538,7 @@ final class NpcEditorScreen extends Screen {
             ch.clean();
             if(ch.title.isBlank() || !titles.add(ch.title)) {status="章节名称不能为空或重复";return;}
         }
-        if(!QuestCatalog.validDependencies(c.quests,chapters)) {status="任务或章节缺失，或存在循环依赖";return;}
+        if(!QuestCatalog.validDependencies(c.quests,chapters)) {status="请检查章节、任务目标与自动衔接是否缺失或成环";return;}
         submittedCatalogue=catalogueJson();
         if(!submittedCatalogue.equals(originalCatalogue)) for(var q:c.quests) if(!validIds(q.reward)) return;
         String json=draftJson();
@@ -1469,8 +1557,10 @@ final class NpcEditorScreen extends Screen {
         g.drawString(font,title,x+20,y+3,GOLD,false);
         String heading=picker.equals("hunt")?"选择狩猎对话入口":picker.equals("linkQuest")?"选择接取与提交所在段落":picker.equals("preset")?"角色图鉴":picker.isEmpty()?"◆  "+TABS[tab]:"资源选择  ·  "+(pickPage+1)+" / "+Math.max(1,(matches(pickerValues).size()+pickPer()-1)/pickPer());
         heading=switch(picker) {
+            case "attack" -> "选择攻击动画";
             case "category" -> "选择任务类别";
             case "openingTask" -> "选择开场任务";
+            case "followUp" -> "完成后自动接取";
             case "introNew","introActive","introDone" -> "选择开场段落";
             case "chapter" -> "选择所属章节";
             case "chapterFilter" -> "按章节筛选";

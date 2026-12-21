@@ -33,6 +33,8 @@
   "qiying.reset_blocked": "原位被阻挡或不可用，请检查放置位置。",
   "qiying.route_landing": "瞬移的 A、B 点需要可站立的地面和足够的空间。",
   "item.qiying_npc.npc_guide": "祈樱 NPC 指引工具",
+  "item.qiying_npc.npc_rider": "祈樱 NPC 骑乘工具",
+  "entity.qiying_npc.seat": "NPC 座位",
   "item.qiying_npc.npc_copy": "祈樱 NPC 复制工具",
   "qiying.bad_attribute": "请检查属性 ID。",
   "qiying.category": "任务类别名称或颜色无效。"

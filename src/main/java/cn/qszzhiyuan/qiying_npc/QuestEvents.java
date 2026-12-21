@@ -24,8 +24,47 @@ final class QuestEvents {
             return a!=null && p.getAdvancements().getOrStartProgress(a).isDone();
         });
     }
+    private static final Map<ServerPlayer,UUID> sessions=new WeakHashMap<>();
+    private static QuestTimers.Now now(ServerPlayer p) {
+        var level=p.server.overworld();
+        return QuestTimers.Now.sample(level.getGameTime(),level.getDayTime(),sessions.computeIfAbsent(p,k->UUID.randomUUID()),
+            p.level().dimension().location().toString());
+    }
+    static boolean accept(ServerPlayer p,QuestLogic book,NpcConfig.Quest q) {
+        if(!book.accept(q)) return false;
+        book.sample(q,now(p),g->inside(p,g));
+        location(p);
+        QuestBlocks.sync(p);
+        QuestTracker.accept(p,q);
+        p.displayClientMessage(net.minecraft.network.chat.Component.translatable("qiying.accepted",q.title),false);
+        return true;
+    }
+    static void followUp(ServerPlayer p,NpcConfig.Quest completed) {
+        var catalog=NpcWorld.of(p.server).tasks;
+        var next=catalog.get(completed.followUp);
+        if(next!=null) NpcNetwork.bucket(p,"QiyingFollowups").putString(completed.progressKey,next.progressKey);
+        pending(p);
+    }
+    // The previous issuer owns the new journal entry even for hand-in at another NPC.
+    // A chapter lock can delay acceptance. Retain stable keys, never replay past rewards.
+    private static void pending(ServerPlayer p) {
+        var pending=NpcNetwork.playerData(p).getCompound("QiyingFollowups");
+        if(pending.isEmpty()) return;
+        var world=NpcWorld.of(p.server);
+        for(String key:List.copyOf(pending.getAllKeys())) {
+            var source=world.tasks.byKey(key);
+            var target=world.tasks.byKey(pending.getString(key));
+            if(source==null || target==null || !source.followUp.equals(target.id)) {pending.remove(key);continue;}
+            var id=QuestCatalog.issuer(NpcNetwork.bucket(p,"QiyingIssuers"),source);
+            var cfg=world.lookup(id);
+            if(cfg==null) {pending.remove(key);continue;}
+            var book=book(p,id,cfg);
+            if(!book.completed(source) || book.state(target)==1 || book.completed(target) && !target.repeatable || accept(p,book,target)) pending.remove(key);
+        }
+    }
     static boolean submit(ServerPlayer p,QuestLogic book,NpcConfig.Quest q) {
         if(p.isSpectator()) return false;
+        boolean replay=book.completed(q);
         boolean done=book.complete(q,g->{
             int left=g.count;
             var item=NpcConfig.stack(g.target,1).getItem();
@@ -34,7 +73,7 @@ final class QuestEvents {
             }
             p.getInventory().setChanged();
         });
-        if(done) {QuestBlocks.sync(p);QuestTracker.complete(p,q);}
+        if(done) {QuestBlocks.sync(p);QuestTracker.complete(p,q,replay);}
         return done;
     }
     static void active(ServerPlayer p,java.util.function.BiConsumer<QuestLogic,NpcConfig.Quest> action) {
@@ -42,7 +81,7 @@ final class QuestEvents {
         var states=NpcNetwork.bucket(p,"QiyingQuest");
         var world=NpcWorld.of(p.server);
         for(String key:states.getAllKeys()) {
-            if(states.getInt(key)!=1) continue;
+            if(!QuestLogic.active(states.getInt(key))) continue;
             var q=world.tasks.byKey(key);
             if(q==null) continue;
             var id=QuestCatalog.issuer(NpcNetwork.bucket(p,"QiyingIssuers"),q);
@@ -67,14 +106,40 @@ final class QuestEvents {
     }
     static void tick(PlayerTickEvent.Post e) {
         if(e.getEntity() instanceof ServerPlayer p) {
-            if(p.tickCount%10==0) {location(p);QuestBlocks.sync(p);QuestTracker.sync(p);}
+            if(p.isAlive() && !p.isSpectator()) {
+                boolean periodic=p.tickCount%10==0;
+                if(periodic) pending(p);
+                updateTimers(p,periodic);
+                if(periodic) {location(p);QuestBlocks.sync(p);QuestTracker.sync(p);}
+            }
             QuestBlocks.tick(p);
         }
     }
+    private static void updateTimers(ServerPlayer p,boolean periodic) {
+        var states=NpcNetwork.bucket(p,"QiyingQuest");
+        var world=NpcWorld.of(p.server);
+        QuestTimers.Now sample=null;
+        for(var key:states.getAllKeys()) {
+            if(!QuestLogic.active(states.getInt(key))) continue;
+            var q=world.tasks.byKey(key);
+            if(q==null) continue;
+            boolean timed=false;
+            for(var g:q.goals) if(g.stay() || periodic && g.waiting()) {timed=true;break;}
+            if(!timed) continue;
+            var id=QuestCatalog.issuer(NpcNetwork.bucket(p,"QiyingIssuers"),q);
+            var cfg=world.lookup(id);
+            if(cfg==null) continue;
+            if(sample==null) sample=now(p);
+            book(p,id,cfg).sample(q,sample,g->inside(p,g));
+        }
+    }
     static void location(ServerPlayer p) {
+        visit(p,g->g.location() && inside(p,g));
+    }
+    private static boolean inside(ServerPlayer p,NpcConfig.Goal g) {
         var level=p.serverLevel(); var pos=p.blockPosition();
-        if(!level.hasChunkAt(pos)) return;
-        visit(p,g->switch(g.type) {
+        if(!level.hasChunkAt(pos)) return false;
+        return switch(g.type) {
             case "POSITION" -> g.point!=null && level.dimension().location().toString().equals(g.point.dimension)
                 && p.distanceToSqr(g.point.x,g.point.y,g.point.z)<=g.radius*g.radius;
             case "BIOME" -> {
@@ -84,7 +149,7 @@ final class QuestEvents {
             }
             case "STRUCTURE" -> structure(p,g.target);
             default -> false;
-        });
+        };
     }
     private static boolean structure(ServerPlayer p,String target) {
         var level=p.serverLevel(); var pos=p.blockPosition();
@@ -118,6 +183,7 @@ final class QuestEvents {
         if(goal.type.equals("TALK")) {
             try { return UUID.fromString(target).toString().equals(target); } catch(IllegalArgumentException ex) { return false; }
         }
+        if(goal.waiting()) return goal.timeValue>0;
         if(goal.type.equals("POSITION")) return destination(p,goal.point)!=null;
         if(goal.type.equals("QUEST")) return !target.isEmpty();
         boolean tag=target.startsWith("#");

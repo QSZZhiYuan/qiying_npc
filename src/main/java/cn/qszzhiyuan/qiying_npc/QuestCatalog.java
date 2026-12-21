@@ -44,6 +44,8 @@ final class QuestCatalog {
     void purge(CompoundTag playerData) {
         if(retired.isEmpty()) return;
         if(retired.contains(playerData.getString(QuestTracker.KEY))) playerData.remove(QuestTracker.KEY);
+        var pending=playerData.getCompound("QiyingFollowups");
+        for(var key:List.copyOf(pending.getAllKeys())) if(retired.contains(key) || retired.contains(pending.getString(key))) pending.remove(key);
         for(String bucket:List.of("QiyingQuest","QiyingProgress","QiyingIssuers")) {
             var data=playerData.getCompound(bucket);
             for(String key:List.copyOf(data.getAllKeys())) if(retired.contains(key)) data.remove(key);
@@ -62,7 +64,7 @@ final class QuestCatalog {
             chapter=chapters.get(chapter.prerequisite);
             if(chapter==null) break;
             var required=members(chapter.id);
-            if(required.isEmpty() || required.stream().anyMatch(q->states.getInt(q.progressKey)!=2)) return chapter;
+            if(required.isEmpty() || required.stream().anyMatch(q->!QuestLogic.completed(states.getInt(q.progressKey)))) return chapter;
         }
         return null;
     }
@@ -81,7 +83,7 @@ final class QuestCatalog {
         return rows;
     }
     private static int completed(List<NpcConfig.Quest> list,CompoundTag states) {
-        return (int)list.stream().filter(q->states.getInt(q.progressKey)==2).count();
+        return (int)list.stream().filter(q->QuestLogic.completed(states.getInt(q.progressKey))).count();
     }
     int revision;
     NpcConfig.Quest get(String id) {return ids.get(id);}
@@ -200,6 +202,13 @@ final class QuestCatalog {
             }
             for(var g:q.goals) if(g.type.equals("QUEST")) deps.add(g.target);
             if(edges.put(q.id,deps)!=null) return false;
+        }
+        // Automatic acceptance does not lock independent dialogue offers. Include
+        // its order here to reject broken chains and cycles through prerequisites.
+        for(var q:tasks) if(!q.followUp.isEmpty()) {
+            var after=edges.get(q.followUp);
+            if(after==null) return false;
+            after.add(q.id);
         }
         var remaining=new HashMap<String,Integer>();
         var unlocks=new HashMap<String,List<String>>();

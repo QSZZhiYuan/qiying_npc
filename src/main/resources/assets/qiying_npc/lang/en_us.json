@@ -33,6 +33,8 @@
   "qiying.reset_blocked": "The original position is blocked or unavailable.",
   "qiying.route_landing": "Both teleport endpoints need solid footing and enough headroom.",
   "item.qiying_npc.npc_guide": "Qiying NPC Guide Tool",
+  "item.qiying_npc.npc_rider": "Qiying NPC Riding Tool",
+  "entity.qiying_npc.seat": "NPC Seat",
   "item.qiying_npc.npc_copy": "Qiying NPC Copy Tool",
   "qiying.bad_attribute": "Check the attribute ID.",
   "qiying.category": "Invalid quest category or marker color."

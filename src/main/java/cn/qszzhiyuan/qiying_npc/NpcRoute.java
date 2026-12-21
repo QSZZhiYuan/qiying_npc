@@ -9,7 +9,7 @@ final class NpcRoute {
     static final int MAX=32;
     String mode="OFF", quest="", stage="ACTIVE", dimension="";
     String travel="WALK";
-    String arrival="", idleB="";
+    String arrival="", idleA="", idleB="";
     int radius=6, pause=2;
     boolean loop;
     List<Waypoint> points=new ArrayList<>();
@@ -32,14 +32,20 @@ final class NpcRoute {
     }
     boolean enabled() {return !mode.equals("OFF");}
     boolean atB(QuestLogic book) {
-        return personal() && book.matches(quest,switch(stage) {
+        if(!personal()) return false;
+        if(stage.equals("DONE")) return book.hasCompleted(quest);
+        return book.matches(quest,switch(stage) {
             case "READY" -> 4;
             case "INCOMPLETE" -> 2;
-            case "DONE" -> 8;
             default -> 6;
         });
     }
+    String idleAt(boolean atB,String fallback) {
+        String clip=atB?idleB:idleA;
+        return personal() && !clip.isBlank()?clip:fallback;
+    }
     void clean() {
+        idleA=NpcConfig.text(idleA,160).trim();
         arrival=NpcConfig.text(arrival,160).trim();
         idleB=NpcConfig.text(idleB,160).trim();
         mode=NpcConfig.oneOf(mode,"OFF","PATROL","ROAM","QUEST");

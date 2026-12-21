@@ -39,5 +39,7 @@ enum NpcPreset {
         config.animation = animation;
         config.idle = "idle";
         config.walk = "walk";
+        config.ride = "sit";
+        config.attack = "attack";
     }
 }

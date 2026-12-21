@@ -39,6 +39,10 @@ final class QuestBlocks {
     private static void placed(ServerPlayer p,BlockPos pos,BlockState state) {
         QuestEvents.visit(p,g->g.type.equals("PLACE") && matches(g,p,pos,state));
     }
+    static void resetInput(ServerPlayer p) {
+        presses.remove(p);
+        breaks.remove(p);
+    }
     static void sync(ServerPlayer p) {
         var dim=dimension(p);
         var marks=new LinkedHashSet<Mark>();

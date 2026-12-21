@@ -42,7 +42,7 @@ final class RouteGoal extends Goal {
     }
     @Override public boolean canContinueToUse() {return canUse();}
     @Override public boolean requiresUpdateEveryTick() {return true;}
-    @Override public void stop() {actor.getNavigation().stop();retry=0;moving=false;}
+    @Override public void stop() {if(!actor.isPassenger()) actor.getNavigation().stop();retry=0;moving=false;}
     boolean moving() {return moving && !actor.getNavigation().isDone();}
     private void advance(NpcRoute r) {
         int last=r.points.size()-1;

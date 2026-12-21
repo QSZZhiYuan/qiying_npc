@@ -20,7 +20,8 @@ final class GuideTool extends Item {
     record Panel(int revision,List<Target> targets,Target selected,Trail trail) {}
     private record Draft(int revision,String key,Target target,Trail original,Trail path) {}
     private static final Map<ServerPlayer,Draft> drafts=new WeakHashMap<>();
-    private static final Map<ServerPlayer,Trail> shown=new WeakHashMap<>();
+    private record View(Trail path,boolean preview) {}
+    private static final Map<ServerPlayer,View> shown=new WeakHashMap<>();
     private static final int[] COLORS={0xffca50,0x6bf2e6,0x8cff72,0xfc8a87,0xc39aff};
     private static String key(NpcConfig.Quest q,NpcConfig.Goal g) {return q.progressKey+"/"+g.key();}
     static final class Book {
@@ -48,7 +49,8 @@ final class GuideTool extends Item {
         var world=NpcWorld.of(p.server);
         var draft=drafts.get(p);
         Trail path=null;
-        if(draft!=null && held(p) && QiyingNpc.canManage(p)) path=draft.path;
+        boolean preview=draft!=null && held(p) && QiyingNpc.canManage(p);
+        if(preview) path=draft.path;
         else if(q!=null && !world.guides.paths.isEmpty()) {
             for(int i=0;i<q.goals.size();i++) {
                 var g=q.goals.get(i);
@@ -57,9 +59,10 @@ final class GuideTool extends Item {
                 if(trail!=null && trail.dimension.equals(dim(p))) {path=trail;break;}
             }
         }
-        if(shown.containsKey(p) && Objects.equals(shown.get(p),path)) return;
-        shown.put(p,path);
-        PacketDistributor.sendToPlayer(p,new NpcNetwork.ToClient("trail",0,path==null?"":NpcConfig.JSON.toJson(path)));
+        var view=new View(path,preview);
+        if(view.equals(shown.get(p))) return;
+        shown.put(p,view);
+        PacketDistributor.sendToPlayer(p,new NpcNetwork.ToClient(preview?"trailDraft":"trail",0,path==null?"":NpcConfig.JSON.toJson(path)));
     }
     @Override public InteractionResultHolder<ItemStack> use(Level level,Player player,InteractionHand hand) {
         if(player instanceof ServerPlayer p && QiyingNpc.requireOperator(p)) open(p);

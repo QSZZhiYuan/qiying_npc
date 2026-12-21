@@ -33,7 +33,7 @@ public final class NpcConfig {
     public NpcRoute route = new NpcRoute();
     public String finale = "";
     public String color = "PURPLE";
-    public String creature = "NORMAL", movement = "GROUND", idle = "animation.steve.idle", walk = "animation.steve.walk";
+    public String creature = "NORMAL", movement = "GROUND", idle = "animation.steve.idle", walk = "animation.steve.walk", ride, attack;
     public boolean noEffects = false, noSuffocate = false, sunburn = false, aggressive = false, respawn = true;
     public double health = 20, damage = 3, speed = 0.25, range = 2.4, attacks = 1;
     public int cooldown = 30;
@@ -230,6 +230,14 @@ public final class NpcConfig {
         public String held = "", button = "RIGHT";
         public double seconds;
         public boolean progressBar=true;
+        public String hint="", timeUnit="SECONDS";
+        public int timeValue;
+        public boolean realTime=true;
+        boolean location() {return type.equals("POSITION") || type.equals("STRUCTURE") || type.equals("BIOME");}
+        boolean waiting() {return type.equals("WAIT");}
+        boolean stay() {return location() && timeValue>0;}
+        boolean days() {return waiting() && timeUnit.equals("DAYS");}
+        int duration() {return timeValue*(timeUnit.equals("MINUTES")?60:1);}
         public Point point;
         public Goal() {}
         Goal(String type, String target, int count) { this.type=type; this.target=target; this.count=count; }
@@ -237,7 +245,11 @@ public final class NpcConfig {
         int ticks() { return (int)Math.ceil(seconds*20); }
         void clean() {
             type = oneOf(type,"INVALID","ITEM","KILL","POSITION","STRUCTURE","BIOME","TALK",
-                "CRAFT","ADVANCEMENT","QUEST","PLACE","BREAK","CLICK");
+                "CRAFT","ADVANCEMENT","QUEST","PLACE","BREAK","CLICK","WAIT");
+            hint=text(hint,180).strip();
+            timeUnit=oneOf(timeUnit,"SECONDS","MINUTES","DAYS");
+            if(!waiting() && timeUnit.equals("DAYS")) timeUnit="SECONDS";
+            timeValue=waiting() || location()?limit(timeValue,waiting()?1:0,999999):0;
             count = limit(count,1,switch(type) {case "KILL","ITEM","CRAFT","CLICK","PLACE","BREAK" -> 9999; default -> 1;});
             radius = limit(radius,1,512);
             target = text(target,220).trim();
@@ -250,16 +262,18 @@ public final class NpcConfig {
             seconds=type.equals("CLICK")?bound(seconds,0,0,3600):0;
             held=type.equals("CLICK") && held!=null && !held.isBlank()?java.util.Objects.toString(ResourceLocation.tryParse(held.trim()),"invalid item"):"";
             switch(type) {
-                case "POSITION" -> target="";
+                case "POSITION","WAIT" -> target="";
                 case "TALK" -> {}
                 case "QUEST" -> target=NpcConfig.key(target);
                 default -> target=target.startsWith("#") ? "#"+id(target.substring(1)) : id(target);
             }
         }
         String key() {
+            if(waiting()) return "WAIT:"+(realTime?"real":"game")+(days()?":day:":":sec:")+duration();
             String base=type+":"+(point==null ? target : point.dimension+":"+point.x+":"+point.y+":"+point.z);
             if(block()) return base+":"+target+(type.equals("CLICK")?":"+button+":"+held+":"+ticks():"");
-            return point==null?base:base+":"+radius;
+            if(point!=null) base+=":"+radius;
+            return stay()?base+":stay:"+duration():base;
         }
     }
     public static final class Quest {
@@ -267,8 +281,8 @@ public final class NpcConfig {
         public String id = "quest", title = "旅途委托", description = "", item = "";
         // Never rename this key. Imported quests retain their original profile:id player data.
         public String progressKey="global:"+java.util.UUID.randomUUID();
-        public String recipient="", option="", chapter="";
-        public boolean npcOnly, startPlaque=true, finishPlaque=true;
+        public String recipient="", option="", chapter="", followUp="";
+        public boolean npcOnly, repeatable, startPlaque=true, finishPlaque=true;
         public String category="";
         public int marker=-1;
         boolean canSubmit(String npc,String choice) {
@@ -277,7 +291,7 @@ public final class NpcConfig {
         public int count = 1;
         public Reward reward = new Reward();
         void clean() { id = key(id); title = text(title, 64); description = text(description, 320);
-            recipient=text(recipient,36); option=key(option); chapter=key(chapter);
+            recipient=text(recipient,36); option=key(option); chapter=key(chapter); followUp=key(followUp);
             category=text(category,32).strip();
             if(marker<0 || marker>0xffffff) marker=-1;
             if(!recipient.isEmpty()) npcOnly=true;
@@ -286,9 +300,20 @@ public final class NpcConfig {
             item=""; goals=list(goals,12,Goal::clean);
             if (reward == null) reward = new Reward(); reward.clean(); }
     }
-    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String name, String title, double offset, float scale) {}
+    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String ride, String name, String title, double offset, float scale) {}
+    String attackClip() {
+        if(attack!=null) return attack;
+        if("steve".equals(appearance)) return "animation.steve.attack";
+        var preset=NpcPreset.find(geometry);
+        return preset!=null && preset.animation.equals(animation)?"attack":"";
+    }
+    String ridingClip() {
+        if(ride!=null) return ride;
+        if("steve".equals(appearance)) return "animation.steve.sit";
+        return NpcPreset.find(geometry)!=null?"sit":"";
+    }
     public Visual visual() { return visual(idle); }
-    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, hideName ? "" : name, hideTitle ? "" : title, nameOffset,(float)bound(modelScale,1,.1,20)); }
+    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, ridingClip(), hideName ? "" : name, hideTitle ? "" : title, nameOffset,(float)bound(modelScale,1,.1,20)); }
     static List<String> sequence(String group) {
         return java.util.Arrays.stream(text(group,1290).split("[,，]")) .map(String::trim).filter(s -> !s.isEmpty()).limit(8).map(s -> text(s,160)).toList();
     }
@@ -311,7 +336,8 @@ public final class NpcConfig {
         color = oneOf(color, "PURPLE", "PINK", "BLUE", "RED", "GREEN", "YELLOW", "WHITE");
         creature = oneOf(creature, "NORMAL", "UNDEAD", "ARTHROPOD", "AQUATIC", "ILLAGER");
         movement = oneOf(movement, "GROUND", "FLY", "BOTH");
-        idle = String.join(",",sequence(idle)); idleSeconds=limit(idleSeconds,0,3600); walk = text(walk, 160).trim();
+        idle = String.join(",",sequence(idle)); idleSeconds=limit(idleSeconds,0,3600); walk = text(walk, 160).trim(); ride=text(ridingClip(),160).trim();
+        attack=text(attackClip(),160).trim();
         health = bound(health, 20, 1, 1024); damage = bound(damage, 3, 0, 100);
         speed = bound(speed, .25, .01, 1); range = bound(range, 2.4, 1, 12); attacks = bound(attacks, 1, .1, 10);
         cooldown = limit(cooldown, 1, 86400); deathXp = limit(deathXp, 0, 5000); lootRolls = limit(lootRolls, 0, 16);

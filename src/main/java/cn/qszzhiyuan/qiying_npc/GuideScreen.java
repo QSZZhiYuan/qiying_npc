@@ -2,6 +2,7 @@ package cn.qszzhiyuan.qiying_npc;
 
 import java.util.*;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.particle.Particle;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.world.phys.Vec3;
@@ -10,11 +11,25 @@ import org.joml.Vector3f;
 final class GuideScreen extends ToolScreen {
     private final GuideTool.Panel panel;
     private static GuideTool.Trail trail;
+    private static GuidePath path;
+    private static boolean preview;
+    private record Spark(double distance,Particle particle) {}
+    private static final List<Spark> sparks=new ArrayList<>();
+    private static void extinguish() {
+        for(var spark:sparks) spark.particle.remove();
+        sparks.clear();
+    }
     private static final StringBuilder parts=new StringBuilder();
     GuideScreen(GuideTool.Panel panel) {super("祈樱 · 目标指引");this.panel=panel;}
-    static void clear() {parts.setLength(0);trail=null;}
+    static void clear() {parts.setLength(0);trail=null;path=null;extinguish();}
     static void receive(String kind,String data) {
-        if(kind.equals("trail")) {trail=data.isEmpty()?null:NpcConfig.JSON.fromJson(data,GuideTool.Trail.class);return;}
+        if(kind.equals("trail") || kind.equals("trailDraft")) {
+            extinguish();
+            preview=kind.equals("trailDraft");
+            trail=data.isEmpty()?null:NpcConfig.JSON.fromJson(data,GuideTool.Trail.class);
+            path=trail==null?null:new GuidePath(trail.points());
+            return;
+        }
         if(kind.equals("guidePart")) {parts.append(data);return;}
         var panel=NpcConfig.JSON.fromJson(parts.toString(),GuideTool.Panel.class);parts.setLength(0);
         Minecraft.getInstance().setScreen(new GuideScreen(panel));
@@ -23,7 +38,7 @@ final class GuideScreen extends ToolScreen {
     @Override void content() {
         var cur=panel.selected();int l=x+13,full=w-26,half=(full-4)/2,bottom=y+h-59;
         if(cur==null) {
-            text(y+31,"选择任务目标，再按顺序右键沿途方块。");
+            text(y+31,"选择目标后右键起点、终点，转弯处可加点。");
             list(y+53,y+h-37,panel.targets(),t->(t.count()>0?"◆ ":"")+t.title()+" · "+t.task()+"  /  "+(t.index()+1)+"  "+NpcLabels.goal(t.goal(),t.names()),
                 t->send("guide",t.index(),panel.revision(),t.task()));
             button(x+w-64,y+h-26,54,"关闭",this::onClose);return;
@@ -38,7 +53,7 @@ final class GuideScreen extends ToolScreen {
         button(l+half+4,y+93,half,"清空路点",()->ask("清空这条指引的全部路点？保存后生效。",()->act("clear"))).active=!points.isEmpty();
         button(l+19,y+116,full-19,"粒子颜色   ›",()->act("color"));
         addRenderableOnly((g,mx,my,t)->RpgUi.diamond(g,l+8,y+125,path.color()));
-        if(bottom>y+166) text(y+140,"指引仅对追踪此任务、尚未完成本目标的玩家显示。");
+        if(bottom>y+166) text(y+140,"草稿显示全程。玩家追踪时，走过的路线会逐步消失。");
         button(l,bottom,half,"继续取点",this::onClose);
         button(l+half+4,bottom,half,"保存指引",()->{
             if(points.isEmpty() && cur.count()>0) ask("删除已保存的整条指引？",this::save);
@@ -56,27 +71,47 @@ final class GuideScreen extends ToolScreen {
         }
         return best;
     }
+    private static void emit(Minecraft mc,Vec3 pos,double distance,DustParticleOptions color) {
+        if(!mc.level.hasChunkAt(BlockPos.containing(pos))) return;
+        double h=floor(mc.level,pos.x,pos.y,pos.z);
+        var particle=mc.particleEngine.createParticle(color,pos.x,h+.105,pos.z,0,0,0);
+        if(particle!=null) {
+            particle.setLifetime(7);
+            sparks.add(new Spark(distance,particle));
+        }
+    }
     static void tick(Minecraft mc) {
-        if(trail==null || mc.level==null || mc.player==null || mc.player.tickCount%4!=0 || trail.points().isEmpty()
-            || !mc.level.dimension().location().toString().equals(trail.dimension())) return;
-        var points=trail.points();int rgb=trail.color();
+        if(path==null || path.end==null || mc.level==null || mc.player==null
+            || !mc.level.dimension().location().toString().equals(trail.dimension())) {extinguish();return;}
+        if(mc.isPaused()) return;
+        Vec3 player=mc.player.position();
+        double cut=preview?0:path.progress(player);
+        // Vanilla dust outlives the emission interval. Remove only our own passed particles every tick.
+        sparks.removeIf(s->{
+            if(s.distance<cut) s.particle.remove();
+            return !s.particle.isAlive();
+        });
+        if(mc.player.tickCount%4!=0) return;
+        int rgb=trail.color();
         var color=new Vector3f((rgb>>16&255)/255f,(rgb>>8&255)/255f,(rgb&255)/255f);
         var dust=new DustParticleOptions(color,.65f);
         var bright=new DustParticleOptions(new Vector3f(1f,.98f,.79f),1f);
-        int budget=220;double phase=(mc.player.tickCount/4%9)/9.0;
-        for(int i=0;i<points.size();i++) {
-            var a=points.get(i);var b=points.get(Math.min(i+1,points.size()-1));
-            var start=new Vec3(a.x(),a.y(),a.z());var delta=new Vec3(b.x(),b.y(),b.z()).subtract(start);
-            double len=delta.length();var dir=delta.normalize();
-            double nearest=Math.clamp(mc.player.position().subtract(start).dot(dir),0,len);
-            if(mc.player.position().distanceToSqr(start.add(dir.scale(nearest)))>48*48) continue;
-            for(double d=Math.max(0,Math.floor((nearest-48)*3)/3);d<=Math.min(len,nearest+48);d+=1.0/3) {
-                var p=start.add(dir.scale(d));
-                if(p.distanceToSqr(mc.player.position())>48*48 || !mc.level.hasChunkAt(BlockPos.containing(p))) continue;
-                double h=floor(mc.level,p.x,p.y,p.z);
-                mc.level.addParticle(len==0 || Math.abs(d%3-phase*3)<.2?bright:dust,true,p.x,h+.105,p.z,0,0,0);
+        int budget=220,phase=mc.player.tickCount/4%9;
+        for(var segment:path.segments) {
+            if(segment.offset()+segment.length()<=cut) continue;
+            double center=Math.clamp(player.subtract(segment.start()).dot(segment.direction()),0,segment.length());
+            if(player.distanceToSqr(segment.at(center))>48*48) continue;
+            double from=Math.max(0,Math.max(cut-segment.offset(),center-48));
+            double to=Math.min(segment.length(),center+48);
+            // Keep samples anchored to the path, even when the player moves a fraction of a block.
+            for(double d=Math.ceil(from*3)/3;d<to;d+=1.0/3) {
+                var pos=segment.at(d);
+                if(player.distanceToSqr(pos)>48*48) continue;
+                double along=segment.offset()+d;
+                emit(mc,pos,along,Math.round(along*3)%9==phase?bright:dust);
                 if(--budget<=0) return;
             }
         }
+        if(player.distanceToSqr(path.end)<=48*48) emit(mc,path.end,path.length,bright);
     }
 }

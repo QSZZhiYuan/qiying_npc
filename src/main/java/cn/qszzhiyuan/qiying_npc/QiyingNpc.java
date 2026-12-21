@@ -32,6 +32,9 @@ public final class QiyingNpc {
     public static final DeferredRegister<EntityType<?>> ENTITIES = DeferredRegister.create(Registries.ENTITY_TYPE, MOD_ID);
     public static final DeferredHolder<EntityType<?>, EntityType<CustomNpc>> NPC = ENTITIES.register("npc", () ->
         EntityType.Builder.<CustomNpc>of(CustomNpc::new, MobCategory.MISC).sized(.6f, 1.8f).eyeHeight(1.62f).clientTrackingRange(10).build(MOD_ID + ":npc"));
+    public static final DeferredHolder<EntityType<?>,EntityType<NpcSeat>> SEAT=ENTITIES.register("seat",()->
+        EntityType.Builder.<NpcSeat>of(NpcSeat::new,MobCategory.MISC).sized(.1f,.1f).clientTrackingRange(10).build(MOD_ID+":seat"));
+    public static final DeferredItem<Item> RIDER=ITEMS.register("npc_rider",RidingTool::new);
     public static final DeferredItem<Item> EDITOR = ITEMS.register("npc_editor", () -> new EditorItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> COPY=ITEMS.register("npc_copy",CopyTool::new);
     public static final DeferredItem<Item> GUIDE=ITEMS.register("npc_guide",GuideTool::new);
@@ -41,8 +44,10 @@ public final class QiyingNpc {
         LegacyIds.registerAliases();
         ITEMS.register(modBus); ENTITIES.register(modBus);
         modBus.addListener((EntityAttributeCreationEvent e) -> e.put(NPC.get(), CustomNpc.attributes().build()));
-        modBus.addListener((BuildCreativeModeTabContentsEvent e) -> { if (e.getTabKey().equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {e.accept(EDITOR);e.accept(ROUTER);e.accept(GUIDE);e.accept(COPY);} });
+        modBus.addListener((BuildCreativeModeTabContentsEvent e) -> { if (e.getTabKey().equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {e.accept(EDITOR);e.accept(ROUTER);e.accept(GUIDE);e.accept(COPY);e.accept(RIDER);} });
         modBus.addListener(NpcNetwork::register);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST,RidingTool::interact);
+        NeoForge.EVENT_BUS.addListener(QuestCommands::register);
         NeoForge.EVENT_BUS.addListener(NpcWorld::tick);
         NeoForge.EVENT_BUS.addListener(RouteActors::projectile);
         NeoForge.EVENT_BUS.addListener(RouteActors::leave);

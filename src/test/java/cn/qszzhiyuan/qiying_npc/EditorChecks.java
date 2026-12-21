@@ -44,7 +44,10 @@ public class EditorChecks {
             var raw=JsonParser.parseReader(clip).getAsJsonObject().getAsJsonObject("animations");
             var animations=gson.fromJson(raw,BakedAnimations.class).animations();
             check(animations.keySet().equals(raw.keySet()),"Missing clip");
-            check(animations.containsKey(copy.idle) && animations.containsKey(copy.walk),preset.name);
+            check(copy.attack.equals("attack") && animations.containsKey(copy.attack),"Attack clip saved");
+            for(String bone:raw.getAsJsonObject(copy.attack).getAsJsonObject("bones").keySet())
+                check(baked.getBone(bone).isPresent(),"Unknown attack bone "+bone);
+            check(animations.containsKey(copy.idle) && animations.containsKey(copy.walk) && animations.containsKey(copy.visual().ride()),preset.name);
             check(ImageIO.read(png).getWidth()==128 && ImageIO.read(icon).getWidth()==48,"Texture");
             System.out.println(preset.name()+" "+animations.size()+" clips");
         }
@@ -257,6 +260,14 @@ public class EditorChecks {
         check(!route.atB(book) && !instant.atB(book) && RouteActors.resumePosition(t,instant,false).equals(a),"Return to A after completion");
         route.stage="DONE";
         check(route.atB(book),"Permanent B still available");
+        check(route.idleAt(false,"idle").equals("idle") && route.idleAt(true,"idle").equals("idle"),"Old route falls back to AI");
+        route.idleA="talk";route.idleB="lean_wall";
+        var after=NpcConfig.parse(NpcConfig.JSON.toJson(config)).route;
+        check(after.idleAt(false,"idle").equals("talk") && after.idleAt(true,"idle").equals("lean_wall"),"Endpoint idle selection");
+        task.repeatable=true;
+        check(book.accept(task) && after.atB(book) && book.abandon(task) && after.atB(book),"Permanent B survives replay");
+        after.mode="OFF";
+        check(after.idleAt(false,"idle").equals("idle"),"Disabled route restores normal idle");
         instant.mode="PATROL";
         check(!instant.instant(),"Patrol never uses quest teleport");
         System.out.println("Round trip: acceptance, ready, hand-in, intermediate waypoints, resume and teleport passed");
@@ -477,8 +488,117 @@ public class EditorChecks {
         }
     }
 
+    static void timeChecks() {
+        var session=java.util.UUID.randomUUID();
+        var start=new QuestTimers.Now(900,50,80,2,session,"overworld");
+        for(boolean real:List.of(true,false)) {
+            var g=new NpcConfig.Goal("WAIT","",1);
+            g.timeValue=3;g.timeUnit="DAYS";g.realTime=real;
+            var data=new CompoundTag();
+            QuestTimers.sample(data,g,start,true);
+            check(QuestTimers.elapsed(data,g)==1,"Acceptance day is day 1");
+            var key=g.key();
+            g.hint="等待旅人";
+            check(g.key().equals(key),"Editing a label preserves progress");
+            var other=java.util.UUID.randomUUID();
+            data=data.copy();
+            QuestTimers.sample(data,g,new QuestTimers.Now(2000,real?51:55,200,real?7:3,other,"nether"),true);
+            check(QuestTimers.elapsed(data,g)==2 && data.getInt(key)==0,"Second day after reconnect");
+            QuestTimers.sample(data,g,new QuestTimers.Now(3000,52,201,4,other,"nether"),true);
+            check(data.getInt(key)==1,"Third day");
+            g.timeValue=1;QuestTimers.sample(data,g,start,true);
+            check(data.getInt(g.key())==1,"Day 1 completes immediately");
+            g.timeUnit="MINUTES";
+            QuestTimers.sample(data,g,start,true);
+            QuestTimers.sample(data,g,new QuestTimers.Now(real?60899:999999,51,real?4500:1279,8,other,"end"),true);
+            check(QuestTimers.elapsed(data,g)==59,"Just short of one minute");
+            QuestTimers.sample(data,g,new QuestTimers.Now(60900,51,1280,8,other,"end"),true);
+            check(data.getInt(g.key())==1,"Exactly one minute");
+        }
+        for(String type:List.of("POSITION","STRUCTURE","BIOME")) {
+            var g=new NpcConfig.Goal(type,"minecraft:plains",1);
+            g.timeValue=2;
+            var data=new CompoundTag();
+            for(int i=0;i<30;i++) QuestTimers.sample(data,g,new QuestTimers.Now(0,0,i,0,session,"a"),true);
+            check(QuestTimers.elapsed(data,g)==1,"Stay in progress");
+            QuestTimers.sample(data,g,start,false);
+            check(QuestTimers.elapsed(data,g)==0,"Leaving breaks a stay");
+            for(int i=30;i<60;i++) QuestTimers.sample(data,g,new QuestTimers.Now(0,0,i,0,session,"a"),true);
+            QuestTimers.sample(data,g,new QuestTimers.Now(0,0,60,0,session,"b"),true);
+            check(QuestTimers.elapsed(data,g)==0,"Changing dimension breaks a stay");
+            for(int i=61;i<90;i++) QuestTimers.sample(data,g,new QuestTimers.Now(0,0,i,0,session,"b"),true);
+            var reconnect=java.util.UUID.randomUUID();
+            for(int i=90;i<130;i++) QuestTimers.sample(data,g,new QuestTimers.Now(0,0,i,0,reconnect,"b"),true);
+            check(data.getInt(g.key())==0,"Rejoining breaks a stay");
+            QuestTimers.sample(data,g,new QuestTimers.Now(0,0,130,0,reconnect,"b"),true);
+            check(data.getInt(g.key())==1,"Uninterrupted stay");
+        }
+    }
+    static void replayChecks() {
+        var c=NpcConfig.fresh();var task=new NpcConfig.Quest();var next=new NpcConfig.Quest();
+        next.id="follow";task.followUp=next.id;
+        c.quests.addAll(List.of(task,next));
+        var first=new QuestCatalog.Chapter();first.title="序章";task.chapter=first.id;
+        var ch=new QuestCatalog.Chapter();ch.title="旅途";ch.prerequisite=first.id;next.chapter=ch.id;
+        var chapters=List.of(first,ch);
+        check(QuestCatalog.validDependencies(c.quests,chapters),"Follow-up across chapters");
+        next.followUp=task.id;
+        check(!QuestCatalog.validDependencies(c.quests,chapters),"Follow-up cycle");
+        next.followUp="missing";
+        check(!QuestCatalog.validDependencies(c.quests,chapters),"Dangling follow-up");
+        next.followUp="";
+        check(NpcEdits.rename(c,true,next.id,"after").isEmpty() && task.followUp.equals("after"),"Rename follow-up");
+        next.goals.add(new NpcConfig.Goal("QUEST",task.id,1));
+        task.goals.add(new NpcConfig.Goal("KILL","minecraft:zombie",1));
+        var tasks=new QuestCatalog();tasks.replace(c.quests,chapters);
+        var states=new CompoundTag();var progress=new CompoundTag();var issuers=new CompoundTag();
+        var data=new CompoundTag();data.put("QiyingQuest",states);data.put("QiyingProgress",progress);data.put("QiyingIssuers",issuers);
+        var issuer=java.util.UUID.randomUUID();
+        var book=new QuestLogic(states,progress,issuer,c,x->0).global(tasks,issuers,a->false);
+        NpcEdits.link(c.dialogue.getFirst(),task);
+        var offer=c.dialogue.getFirst().options.getFirst();
+        check(book.accept(task) && !book.visible(offer),"Hide active offer");
+        book.advance(task,g->true);
+        check(book.complete(task,g->{}) && !book.accept(task),"Non-repeatable by default");
+        task.repeatable=true;
+        check(book.visible(offer) && book.accept(task) && !book.accept(task) && !book.inspect(task).ready(),"Offer replay with fresh progress");
+        check(tasks.chapterDone(first.id,states) && book.accept(next) && book.inspect(next).ready(),"Completed dependencies survive replay");
+        check(book.abandon(task) && book.state(task)==2 && book.accept(task),"Abandon only this round");
+        book.advance(task,g->true);
+        check(book.complete(task,g->{}) && !book.complete(task,g->{}),"One claim per round");
+        data.putString(QuestTracker.KEY,next.progressKey);
+        var pending=new CompoundTag();pending.putString(task.progressKey,next.progressKey);data.put("QiyingFollowups",pending);
+        QuestCommands.clear(data,task);
+        check(book.state(task)==0 && book.state(next)==1 && !book.inspect(next).ready() && pending.isEmpty()
+            && data.getString(QuestTracker.KEY).equals(next.progressKey),"Single reset is scoped");
+        data.putInt("OtherData",5);QuestCommands.clear(data,null);
+        check(data.getAllKeys().equals(java.util.Set.of("OtherData")),"Full reset preserves unrelated data");
+        NpcEdits.deleteQuest(c,next);
+        check(task.followUp.isEmpty(),"Delete follow-up reference");
+    }
+
+    private static void testGuidance() {
+        var a=new GuideTool.Step(0,0,0);
+        var c=new GuideTool.Step(12,0,0);
+        var direct=new GuidePath(List.of(a,c));
+        for(double x:new double[]{-4,0,1,1.125,2,6,7,11.8,12,19,4})
+            check(Math.abs(direct.progress(new net.minecraft.world.phys.Vec3(x,1,1))-Math.clamp(x,0,12))<1e-6,"Continuous guide "+x);
+        var turn=new GuidePath(List.of(a,a,c,new GuideTool.Step(12,4,8)));
+        check(Math.abs(turn.progress(new net.minecraft.world.phys.Vec3(12,3,4))-(12+Math.sqrt(20)))<1e-6,"Stairs and bends");
+        check(new GuidePath(List.of(a)).segments.isEmpty(),"Single endpoint");
+        var crossing=new GuidePath(List.of(a,new GuideTool.Step(4,0,4),new GuideTool.Step(0,0,4),new GuideTool.Step(4,0,0)));
+        crossing.progress(new net.minecraft.world.phys.Vec3(1,0,3));
+        check(crossing.progress(new net.minecraft.world.phys.Vec3(2,0,2))>10,"Stay on current branch");
+    }
     public static void main(String[] args) throws Exception {
-        for (String tool : java.util.List.of("npc_editor", "npc_pathfinder", "npc_guide", "npc_copy")) {
+        testGuidance();
+        var steve=NpcConfig.fresh().clean();
+        check(steve.attack.equals("animation.steve.attack"),"Legacy default attack");
+        steve.attack="";
+        check(NpcConfig.parse(NpcConfig.JSON.toJson(steve)).attack.isEmpty(),"Disable attack");
+        steve.attack="animation.guard.slash";
+        check(NpcConfig.parse(NpcConfig.JSON.toJson(steve)).attack.equals(steve.attack),"Custom attack");
+        for (String tool : java.util.List.of("npc_editor", "npc_pathfinder", "npc_guide", "npc_copy", "npc_rider")) {
             check(EditorChecks.class.getResource("/data/" + QiyingNpc.MOD_ID + "/recipe/" + tool + ".json") == null,
                 "Unexpected crafting recipe for administrator tool " + tool);
         }
@@ -505,6 +625,6 @@ public class EditorChecks {
         check(c.opening.equals(other.id) && other.options.getFirst().next.isBlank(),"Clear jump");
         check(NpcPreset.values().length==12,"Preset count");
         for(var preset:NpcPreset.values()) testPreset(preset);
-        questChecks(); globalChecks(); chapterChecks(); workflowChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
+        timeChecks(); replayChecks(); questChecks(); globalChecks(); chapterChecks(); workflowChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
     }
 }
