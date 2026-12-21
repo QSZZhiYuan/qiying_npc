@@ -88,21 +88,64 @@ public final class NpcConfig {
         return config;
     }
 
-    public static final class Reward {
-        public String item = "", advancement = "";
-        public int count = 1, xp = 0, factionFavor = 0, npcFavor = 0;
-        void clean() { item = LegacyIds.migrate(Objects.toString(item,"").strip()); advancement = id(advancement); count = limit(count, 1, 64); xp = limit(xp, 0, 5000);
-            factionFavor = limit(factionFavor, -1000, 1000); npcFavor = limit(npcFavor, -1000, 1000); }
+    static String itemText(String value) {
+        return LegacyIds.migrate(Objects.toString(value,"").strip());
+    }
+    public static class RewardItem {
+        public String item = "";
+        public int count = 1;
+        void cleanItem() { item = itemText(item); count = limit(count, 1, 64); }
+    }
+    // The first item keeps the item/count fields used by existing saves and NPC templates.
+    public static final class Reward extends RewardItem {
+        static final int MAX_ITEMS=24;
+        public List<RewardItem> additionalItems;
+        public String advancement = "";
+        public int xp = 0, factionFavor = 0, npcFavor = 0;
+        int size() {return 1+(additionalItems==null?0:additionalItems.size());}
+        RewardItem entry(int index) {return index==0?this:additionalItems.get(index-1);}
+        void addItem() {
+            if(size()>=MAX_ITEMS) return;
+            if(additionalItems==null) additionalItems=new ArrayList<>();
+            additionalItems.add(new RewardItem());
+        }
+        void removeItem(int index) {
+            if(index==0) {
+                var first=additionalItems==null || additionalItems.isEmpty()?new RewardItem():additionalItems.removeFirst();
+                item=first.item; count=first.count;
+            } else additionalItems.remove(index-1);
+            if(additionalItems!=null && additionalItems.isEmpty()) additionalItems=null;
+        }
+        int itemCount() {
+            int total=0;
+            for(int i=0;i<size();i++) if(!entry(i).item.isBlank()) total++;
+            return total;
+        }
+        boolean hasReward() {
+            return itemCount()>0 || !advancement.isBlank() || xp!=0 || factionFavor!=0 || npcFavor!=0;
+        }
+        void clean() {
+            cleanItem();
+            if(additionalItems!=null) {
+                additionalItems=list(additionalItems,additionalItems.size(),RewardItem::cleanItem);
+                additionalItems.removeIf(it->it.item.isEmpty());
+                if(additionalItems.isEmpty()) additionalItems=null;
+                else if(item.isEmpty()) removeItem(0);
+                if(size()>MAX_ITEMS) throw new IllegalArgumentException("Too many reward items");
+            }
+            advancement=id(advancement); xp=limit(xp,0,5000);
+            factionFavor=limit(factionFavor,-1000,1000); npcFavor=limit(npcFavor,-1000,1000);
+        }
     }
     public static final class Loot {
         public String item = "minecraft:emerald";
         public int count = 1, chance = 100, weight = 0;
-        void clean() { item = id(item); count = limit(count, 1, 64); chance = limit(chance, 0, 100); weight = limit(weight, 0, 1000); }
+        void clean() { item = itemText(item); count = limit(count, 1, 64); chance = limit(chance, 0, 100); weight = limit(weight, 0, 1000); }
     }
     public static final class Trade {
         public String cost = "minecraft:emerald", result = "minecraft:bread";
         public int costCount = 1, resultCount = 1, uses = 12;
-        void clean() { cost = id(cost); result = id(result); costCount = limit(costCount, 1, 64); resultCount = limit(resultCount, 1, 64); uses = limit(uses, 1, 999); }
+        void clean() { cost = itemText(cost); result = itemText(result); costCount = limit(costCount, 1, 64); resultCount = limit(resultCount, 1, 64); uses = limit(uses, 1, 999); }
     }
     /** The first condition keeps its r4 field names. ACTIVE spans both in-progress states. */
     public static class Gate {
@@ -202,18 +245,44 @@ public final class NpcConfig {
     }
     public static final class Option extends Line {
         public String commands = "";
+        public Boolean console;
         public boolean repeat;
         public Point teleport;
         public String id = java.util.UUID.randomUUID().toString();
         public String label = "继续", next = "", quest = "", action = "NONE";
+        // Keep the original single binding intact for old saves and single-task hand-ins.
+        public List<String> additionalQuests;
+        List<String> taskIds() {
+            if(quest.isEmpty()) return List.of();
+            if(!action.equals("ACCEPT") || additionalQuests==null) return List.of(quest);
+            var ids=new ArrayList<String>(additionalQuests.size()+1);
+            ids.add(quest);ids.addAll(additionalQuests);
+            return ids;
+        }
+        void bindTasks(List<String> ids) {
+            quest=ids.isEmpty()?"":ids.getFirst();
+            additionalQuests=action.equals("ACCEPT") && ids.size()>1?new ArrayList<>(ids.subList(1,ids.size())):null;
+        }
+        boolean validTasks(java.util.Set<String> ids) {
+            return action.equals("NONE") || !quest.isEmpty() && ids.containsAll(taskIds());
+        }
         public boolean trade = false;
         public String motion = "";
         public Reward reward = new Reward();
         void clean() {
-            cleanLine(); commands = text(commands,1024).trim();
+            cleanLine(); commands=Objects.toString(commands,"").strip();
+            if(commands.isEmpty() || !Boolean.TRUE.equals(console)) console=null;
             if (teleport != null) teleport.clean();
             id = key(id); if (id.isBlank()) id = java.util.UUID.randomUUID().toString();
             motion = text(motion,160).trim(); label = text(label, 72); next = key(next); quest = key(quest); action = oneOf(action, "NONE", "ACCEPT", "COMPLETE");
+            if(action.equals("NONE")) quest="";
+            if(additionalQuests!=null) {
+                var ids=new java.util.LinkedHashSet<String>();
+                ids.add(quest);
+                if(action.equals("ACCEPT")) for(String extra:additionalQuests) ids.add(key(extra));
+                ids.remove("");
+                bindTasks(List.copyOf(ids));
+            }
             if (reward == null) reward = new Reward(); reward.clean(); }
     }
     public static final class Point {
@@ -263,11 +332,17 @@ public final class NpcConfig {
             held=type.equals("CLICK") && held!=null && !held.isBlank()?java.util.Objects.toString(ResourceLocation.tryParse(held.trim()),"invalid item"):"";
             switch(type) {
                 case "POSITION","WAIT" -> target="";
-                case "TALK" -> {}
+                case "TALK" -> {
+                    // Older editors copied the picker row into the editable hint.
+                    var old=OLD_TALK_HINT.matcher(hint);
+                    if(old.matches()) hint="交谈 · "+old.group(1);
+                }
                 case "QUEST" -> target=NpcConfig.key(target);
                 default -> target=target.startsWith("#") ? "#"+id(target.substring(1)) : id(target);
             }
         }
+        private static final java.util.regex.Pattern OLD_TALK_HINT=java.util.regex.Pattern.compile(
+            "交谈 · (?:[0-9]+[.][0-9] 格|未加载|[a-z0-9_.-]+:[a-z0-9_./-]+)  (.+?)(?:（当前）)?");
         String key() {
             if(waiting()) return "WAIT:"+(realTime?"real":"game")+(days()?":day:":":sec:")+duration();
             String base=type+":"+(point==null ? target : point.dimension+":"+point.x+":"+point.y+":"+point.z);
@@ -283,6 +358,8 @@ public final class NpcConfig {
         public String progressKey="global:"+java.util.UUID.randomUUID();
         public String recipient="", option="", chapter="", followUp="";
         public boolean npcOnly, repeatable, startPlaque=true, finishPlaque=true;
+        public String commands="";
+        public Boolean console;
         public String category="";
         public int marker=-1;
         boolean canSubmit(String npc,String choice) {
@@ -291,6 +368,8 @@ public final class NpcConfig {
         public int count = 1;
         public Reward reward = new Reward();
         void clean() { id = key(id); title = text(title, 64); description = text(description, 320);
+            commands=Objects.toString(commands,"").strip();
+            if(commands.isEmpty() || !Boolean.TRUE.equals(console)) console=null;
             recipient=text(recipient,36); option=key(option); chapter=key(chapter); followUp=key(followUp);
             category=text(category,32).strip();
             if(marker<0 || marker>0xffffff) marker=-1;
@@ -341,7 +420,7 @@ public final class NpcConfig {
         health = bound(health, 20, 1, 1024); damage = bound(damage, 3, 0, 100);
         speed = bound(speed, .25, .01, 1); range = bound(range, 2.4, 1, 12); attacks = bound(attacks, 1, .1, 10);
         cooldown = limit(cooldown, 1, 86400); deathXp = limit(deathXp, 0, 5000); lootRolls = limit(lootRolls, 0, 16);
-        head = id(head); chest = id(chest); legs = id(legs); feet = id(feet); main = id(main); off = id(off);
+        head = itemText(head); chest = itemText(chest); legs = itemText(legs); feet = itemText(feet); main = itemText(main); off = itemText(off);
         loot = list(loot, 24, Loot::clean); trades = list(trades, 24, Trade::clean);
         faction = factionKey(faction);
         if (preset(faction)) selectPreset(faction);

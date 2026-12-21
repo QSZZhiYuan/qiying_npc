@@ -318,9 +318,9 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         }
     }
     private void equip(NpcConfig c) {
-        setItemSlot(EquipmentSlot.HEAD, NpcConfig.stack(c.head, 1)); setItemSlot(EquipmentSlot.CHEST, NpcConfig.stack(c.chest, 1));
-        setItemSlot(EquipmentSlot.LEGS, NpcConfig.stack(c.legs, 1)); setItemSlot(EquipmentSlot.FEET, NpcConfig.stack(c.feet, 1));
-        setItemSlot(EquipmentSlot.MAINHAND, NpcConfig.stack(c.main, 1)); setItemSlot(EquipmentSlot.OFFHAND, NpcConfig.stack(c.off, 1));
+        setItemSlot(EquipmentSlot.HEAD, RewardItems.stack(registryAccess(),c.head, 1)); setItemSlot(EquipmentSlot.CHEST, RewardItems.stack(registryAccess(),c.chest, 1));
+        setItemSlot(EquipmentSlot.LEGS, RewardItems.stack(registryAccess(),c.legs, 1)); setItemSlot(EquipmentSlot.FEET, RewardItems.stack(registryAccess(),c.feet, 1));
+        setItemSlot(EquipmentSlot.MAINHAND, RewardItems.stack(registryAccess(),c.main, 1)); setItemSlot(EquipmentSlot.OFFHAND, RewardItems.stack(registryAccess(),c.off, 1));
     }
     @Override protected void registerGoals() {
         goalSelector.addGoal(0, new FloatGoal(this));
@@ -456,16 +456,16 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     }
     private void dropConfigured(ServerLevel level) {
         for (var entry : config.loot) if (entry.weight == 0 && random.nextInt(100) < entry.chance) drop(entry);
-        int total = config.loot.stream().mapToInt(e -> NpcConfig.stack(e.item, e.count).isEmpty() ? 0 : e.weight).sum();
+        int total = config.loot.stream().mapToInt(e -> RewardItems.stack(registryAccess(),e.item, e.count).isEmpty() ? 0 : e.weight).sum();
         for (int i = 0; i < config.lootRolls && total > 0; i++) {
             int roll = random.nextInt(total);
-            for (var entry : config.loot) if (!NpcConfig.stack(entry.item, entry.count).isEmpty() && (roll -= entry.weight) < 0) {
+            for (var entry : config.loot) if (!RewardItems.stack(registryAccess(),entry.item, entry.count).isEmpty() && (roll -= entry.weight) < 0) {
                 if (random.nextInt(100) < entry.chance) drop(entry); break;
             }
         }
         if (config.deathXp > 0) ExperienceOrb.award(level, position(), config.deathXp);
     }
-    private void drop(NpcConfig.Loot entry) { ItemStack stack = NpcConfig.stack(entry.item, entry.count); if (!stack.isEmpty()) spawnAtLocation(stack); }
+    private void drop(NpcConfig.Loot entry) { ItemStack stack = RewardItems.stack(registryAccess(),entry.item, entry.count); if (!stack.isEmpty()) spawnAtLocation(stack); }
     @Override public void startSeenByPlayer(ServerPlayer p) { super.startSeenByPlayer(p); if(visibleTo(p)) bar.addPlayer(p); }
     @Override public void stopSeenByPlayer(ServerPlayer p) { super.stopSeenByPlayer(p); bar.removePlayer(p); }
     @Override protected InteractionResult mobInteract(Player p, InteractionHand hand) {
@@ -536,8 +536,13 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         if (offers == null) {
             offers = new MerchantOffers();
             for (var row : config.trades) {
-                var cost = NpcConfig.stack(row.cost, row.costCount); var result = NpcConfig.stack(row.result, row.resultCount);
-                if (!cost.isEmpty() && !result.isEmpty()) offers.add(new MerchantOffer(new ItemCost(cost.getItem(), cost.getCount()), result, row.uses, 0, 0));
+                var cost = RewardItems.stack(registryAccess(),row.cost, row.costCount); var result = RewardItems.stack(registryAccess(),row.result, row.resultCount);
+                if (!cost.isEmpty() && !result.isEmpty()) {
+                    var patch=cost.getComponentsPatch().split();
+                    if(!patch.removed().isEmpty()) continue;
+                    var price=new ItemCost(cost.getItemHolder(),cost.getCount(),net.minecraft.core.component.DataComponentPredicate.allOf(patch.added()));
+                    offers.add(new MerchantOffer(price,result,row.uses,0,0));
+                }
             }
         }
         return offers;

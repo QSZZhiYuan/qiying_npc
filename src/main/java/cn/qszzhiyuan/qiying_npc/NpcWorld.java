@@ -24,6 +24,7 @@ final class NpcWorld extends SavedData {
     final GuideTool.Book guides=new GuideTool.Book();
     final QuestCatalog tasks=new QuestCatalog();
     final RouteActors actors=new RouteActors();
+    private final NpcTargets targets=new NpcTargets();
     private final Map<UUID, Entry> profiles = new LinkedHashMap<>();
     private final Map<String, Faction> factions = new HashMap<>();
     private final Map<UUID, Life> waiting = new LinkedHashMap<>();
@@ -43,6 +44,7 @@ final class NpcWorld extends SavedData {
             if(c!=null && c.route.personal() && t.contains("RouteOrigin")) world.actors.origins.put(UUID.fromString(id),BlockPos.of(t.getLong("RouteOrigin")));
             if(c!=null) {
                 var profile=UUID.fromString(id);
+                world.targets.load(profile,t);
                 boolean migrated=world.tasks.migrate(profile,c);
                 world.profiles.put(profile,new Entry(c,t.getInt("Rev")+(migrated?1:0),t.hasUUID("Unique")?t.getUUID("Unique"):null));
                 if(migrated) world.setDirty();
@@ -62,6 +64,7 @@ final class NpcWorld extends SavedData {
         var profileTag = new CompoundTag();
         profiles.forEach((id, e) -> {
             var t = new CompoundTag(); t.putString("Config", NpcConfig.JSON.toJson(e.config)); t.putInt("Rev", e.revision);
+            targets.save(id,t);
             if(actors.origins.containsKey(id)) t.putLong("RouteOrigin",actors.origins.get(id).asLong());
             if (e.uniqueId != null) t.putUUID("Unique", e.uniqueId); profileTag.put(id.toString(), t);
         });
@@ -85,22 +88,36 @@ final class NpcWorld extends SavedData {
         if (f != null) { c.enemies = f.enemies; c.hostilePlayers = f.players; }
         return c;
     }
-    List<String> targets(ServerPlayer p,CustomNpc current) {
-        var names=new LinkedHashMap<UUID,String>();
-        var distances=new HashMap<UUID,Double>();
-        var dimensions=new HashMap<UUID,String>();
-        profiles.forEach((id,e)->names.put(id,NpcText.plain(e.config.name)));
-        for(var level:p.server.getAllLevels()) for(var ent:level.getAllEntities()) {
-            if(!(ent instanceof CustomNpc n) || !n.isAlive() || !n.visibleTo(p)) continue;
-            var id=n.profile();
-            names.put(id,NpcText.plain(n.config.name));
-            if(level==p.level()) distances.merge(id,Math.sqrt(p.distanceToSqr(n)),Math::min);
-            else dimensions.put(id,level.dimension().location().toString());
-        }
-        return names.keySet().stream().sorted(Comparator.<UUID>comparingDouble(id->distances.getOrDefault(id,Double.MAX_VALUE))
-            .thenComparing(names::get).thenComparing(UUID::toString)).map(id->id+" · "+
-                (distances.containsKey(id)?String.format(Locale.ROOT,"%.1f 格",distances.get(id)):dimensions.getOrDefault(id,"未加载"))
-                +"  "+names.get(id)+(id.equals(current.profile())?"（当前）":"")).toList();
+    // Spawners carry a profile ID. Keep privileged scripts in server-owned data.
+    void registerSpawner(UUID id,NpcConfig config) {
+        profiles.put(id,new Entry(config,1,null));
+        setDirty();
+    }
+    boolean selectable(UUID id) {
+        var c=lookup(id);
+        return c!=null && (targets.known(id) || actors.origins.containsKey(id) || c.natural
+            || c.respawn && waiting.values().stream().anyMatch(l->l.profile.equals(id)));
+    }
+    NpcTargets.Range range(ServerPlayer p,UUID id) {
+        var c=lookup(id);
+        if(c==null || !selectable(id)) return NpcTargets.Range.unavailable("目标不可用");
+        var range=targets.range(p,id,actors,c);
+        if(range!=null) return range;
+        return NpcTargets.Range.unavailable(c.natural?"等待生成":"等待重生");
+    }
+    List<NpcTargets.Row> targets(ServerPlayer p) {
+        record Candidate(UUID id,String name,NpcTargets.Range range) {}
+        return profiles.keySet().stream().filter(this::selectable)
+            .map(id->new Candidate(id,NpcText.plain(lookup(id).name),range(p,id)))
+            .sorted(Comparator.comparingDouble((Candidate row)->row.range.distance())
+                .thenComparing(Candidate::name).thenComparing(Candidate::id))
+            .map(row->new NpcTargets.Row(row.id,row.name,row.range.location())).toList();
+    }
+    private void remember(CustomNpc npc) {
+        if(targets.remember(npc.profile(),npc.getUUID(),npc.level().dimension().location().toString(),npc.position())) setDirty();
+    }
+    private void forget(CustomNpc npc) {
+        if(targets.forget(npc.profile(),npc.getUUID())) setDirty();
     }
     // Prepare every affected profile first. Never publish a partial change to the catalogue.
     String install(CustomNpc source,NpcConfig edited,List<NpcConfig.Quest> incoming,List<QuestCatalog.Chapter> chapters,Map<String,Integer> categories) {
@@ -163,6 +180,7 @@ final class NpcWorld extends SavedData {
         if(npc.getTradingPlayer() instanceof ServerPlayer p) p.closeContainer();
         npc.setTradingPlayer(null);
         actors.change(npc,false);
+        forget(npc);
         npc.discard();
         setDirty();
     }
@@ -227,18 +245,33 @@ final class NpcWorld extends SavedData {
     static void join(EntityJoinLevelEvent event) {
         if (event.getEntity() instanceof CustomNpc npc && npc.owner()==null && event.getLevel() instanceof ServerLevel level) {
             var world = of(level.getServer()); var e = world.profiles.get(npc.profile());
-            if(e==null && (world.tasks.migrate(npc.profile(),npc.config) || npc.fromSpawner)) {
-                e=new Entry(npc.config,npc.revision+1,npc.config.unique?npc.getUUID():null);
+            if(e==null) {
+                var safe=NpcActions.fromEntity(npc.config);
+                if(safe!=npc.config) npc.configure(safe,false,false);
+                boolean migrated=world.tasks.migrate(npc.profile(),npc.config);
+                e=new Entry(npc.config,npc.revision+(migrated || npc.fromSpawner?1:0),npc.config.unique?npc.getUUID():null);
                 world.profiles.put(npc.profile(),e);
                 world.setDirty();
             }
-            if (e != null) {
-                if (e.config.unique && e.uniqueId != null && !e.uniqueId.equals(npc.getUUID())) { event.setCanceled(true); return; }
-                apply(npc,e);
+            if (e.config.unique && e.uniqueId != null && !e.uniqueId.equals(npc.getUUID())) {
+                world.forget(npc);event.setCanceled(true);return;
             }
+            if(npc.revision==e.revision && npc.config!=e.config && (NpcActions.hasConsole(npc.config) || NpcActions.hasConsole(e.config)))
+                npc.configure(e.config,false,true);
+            apply(npc,e);
+            if(npc.isAlive()) world.remember(npc);
+        }
+    }
+    static void leave(net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent event) {
+        if(event.getEntity() instanceof CustomNpc npc && npc.owner()==null && event.getLevel() instanceof ServerLevel level) {
+            var world=of(level.getServer());
+            var reason=npc.getRemovalReason();
+            if(reason!=null && reason.shouldDestroy()) world.forget(npc);
+            else if(reason!=net.minecraft.world.entity.Entity.RemovalReason.CHANGED_DIMENSION && npc.getHealth()>0) world.remember(npc);
         }
     }
     void death(CustomNpc npc, ServerLevel level) {
+        forget(npc);
         var p = npc.profile(); var e = profiles.get(p); var c = npc.config;
         if (e == null && (c.respawn || c.natural || c.unique)) {
             e = new Entry(c, npc.revision, c.unique ? npc.getUUID() : null); profiles.put(p,e);

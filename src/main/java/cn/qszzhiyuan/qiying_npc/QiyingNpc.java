@@ -54,7 +54,8 @@ public final class QiyingNpc {
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent e)->{
             if(e.getEntity() instanceof ServerPlayer p) NpcWorld.of(p.server).tasks.purge(NpcNetwork.playerData(p));
         });
-        NeoForge.EVENT_BUS.addListener(NpcWorld::join);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST,NpcWorld::join);
+        NeoForge.EVENT_BUS.addListener(NpcWorld::leave);
         NeoForge.EVENT_BUS.addListener(PlayerTrades::tick);
         NeoForge.EVENT_BUS.addListener(QuestEvents::tick);
         NeoForge.EVENT_BUS.addListener(QuestEvents::craft);

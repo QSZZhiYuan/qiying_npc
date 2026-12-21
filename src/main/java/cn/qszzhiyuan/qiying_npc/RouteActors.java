@@ -17,6 +17,17 @@ final class RouteActors {
     private final Map<Key,CustomNpc> live=new HashMap<>();
     final Map<UUID,BlockPos> origins=new HashMap<>();
 
+    NpcTargets.Range range(ServerPlayer p,UUID profile,NpcConfig config) {
+        var actor=live.get(new Key(profile,p.getUUID()));
+        if(actor!=null && actor.isAlive() && actor.level()==p.level() && actor.visibleTo(p))
+            return NpcTargets.Range.nearby(p.position(),actor.position(),true);
+        var saved=NpcNetwork.bucket(p,"QiyingRoutes").getCompound(profile.toString());
+        if(saved.getLong("DeadUntil")>p.level().getGameTime()) return NpcTargets.Range.unavailable("暂不可用");
+        var r=config.route;
+        var pos=resumePosition(saved,r,r.atB(QuestEvents.book(p,profile,config)));
+        return NpcTargets.Range.nearby(p.position(),pos,false);
+    }
+
     static void projectile(ProjectileImpactEvent event) {
         if(event.getRayTraceResult() instanceof EntityHitResult hit && hit.getEntity() instanceof CustomNpc n
             && event.getProjectile().getOwner() instanceof ServerPlayer p && !n.visibleTo(p)) event.setCanceled(true);

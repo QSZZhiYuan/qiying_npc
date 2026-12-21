@@ -44,6 +44,12 @@ final class NpcLabels {
     static String goal(NpcConfig.Goal goal,Map<String,String> names) {
         return goal.hint.isBlank()?generated(goal,names):goal.hint;
     }
+    static String progress(NpcConfig.Goal goal,int count,int elapsed,Map<String,String> names) {
+        String score=score(goal,count,elapsed);
+        if(count>=goal.count || !goal.type.equals("TALK")) return score;
+        String range=names.get("range:"+goal.target);
+        return range==null?score:range+"  "+score;
+    }
     static String score(NpcConfig.Goal goal,int count,int elapsed) {
         if(!goal.waiting() && !goal.stay()) return count+"/"+goal.count;
         if(goal.days()) return elapsed+"/"+goal.timeValue+" 天";

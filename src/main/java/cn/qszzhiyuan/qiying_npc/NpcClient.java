@@ -42,7 +42,7 @@ public final class NpcClient {
             QuestBlockClient.input(e);
         }
         @SubscribeEvent public static void logout(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
-            GuideScreen.clear();QuestHud.clear();QuestBlockClient.clear();editorParts.setLength(0);directory.clear();
+            GuideScreen.clear();QuestHud.clear();QuestBlockClient.clear();editorParts.setLength(0);journalParts.setLength(0);directory.clear();
         }
         @SubscribeEvent public static void tick(net.neoforged.neoforge.client.event.ClientTickEvent.Post e) {
             var mc=Minecraft.getInstance();
@@ -75,6 +75,7 @@ public final class NpcClient {
     }
     private static final List<NpcDirectory.Row> directory=new java.util.ArrayList<>();
     private static final StringBuilder editorParts=new StringBuilder();
+    private static final StringBuilder journalParts=new StringBuilder();
     private static void open(NpcNetwork.ToClient packet) {
         var mc = Minecraft.getInstance();
         switch (packet.kind()) {
@@ -106,15 +107,17 @@ public final class NpcClient {
             }
             case "tracking" -> QuestHud.receive(packet.data());
             case "plaque" -> QuestHud.plaque(packet.data());
-            case "journalTick" -> {
-                if(mc.screen instanceof QuestScreen s) {
-                    var fresh=NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Journal.class);
-                    if(s.canRefresh(fresh)) mc.setScreen(new QuestScreen(s,fresh));
-                }
-            }
-            case "journal" -> {
-                if(mc.screen==null || mc.screen instanceof QuestScreen)
-                    mc.setScreen(new QuestScreen(mc.screen,NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Journal.class)));
+            case "journalPart" -> journalParts.append(packet.data());
+            case "journalTick","journal" -> {
+                String data=packet.data().isEmpty()?journalParts.toString():packet.data();
+                journalParts.setLength(0);
+                if(packet.kind().equals("journalTick")) {
+                    if(mc.screen instanceof QuestScreen s) {
+                        var fresh=NpcConfig.JSON.fromJson(data,NpcNetwork.Journal.class);
+                        if(s.canRefresh(fresh)) mc.setScreen(new QuestScreen(s,fresh));
+                    }
+                } else if(mc.screen==null || mc.screen instanceof QuestScreen)
+                    mc.setScreen(new QuestScreen(mc.screen,NpcConfig.JSON.fromJson(data,NpcNetwork.Journal.class)));
             }
             case "route" -> mc.setScreen(new RouteScreen(packet.entity(),NpcConfig.JSON.fromJson(packet.data(),RouteTool.Panel.class)));
             case "routeSaved" -> {if(mc.screen instanceof RouteScreen s && s.entity==packet.entity()) mc.setScreen(null);}
@@ -134,7 +137,9 @@ public final class NpcClient {
             }
             case "sound" -> sound(NpcConfig.JSON.fromJson(packet.data(),String.class));
             case "deleted" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity()) mc.setScreen(null); }
-            case "people","structures","options","advancements" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity())
+            case "people" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity())
+                s.people(List.of(NpcConfig.JSON.fromJson(packet.data(),NpcTargets.Row[].class))); }
+            case "structures","options","advancements" -> { if(mc.screen instanceof NpcEditorScreen s && s.entity==packet.entity())
                 s.targets(packet.kind(),List.of(NpcConfig.JSON.fromJson(packet.data(),String[].class))); }
             case "saved" -> { if (mc.screen instanceof NpcEditorScreen s && s.entity == packet.entity()) s.saved(NpcConfig.JSON.fromJson(packet.data(),NpcNetwork.Saved.class)); }
             case "rejected" -> {

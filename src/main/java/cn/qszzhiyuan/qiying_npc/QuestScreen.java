@@ -37,7 +37,7 @@ final class QuestScreen extends Screen {
     @Override public void tick() {
         if(!pending && !confirming && !choosing && !data.done() && !data.entries().isEmpty() && ++ticks%20==0) {
             var entry=data.entries().get(selected);
-            if(!entry.progress().ready() && entry.quest().goals.stream().anyMatch(g->g.waiting() || g.stay()))
+            if(!entry.progress().ready() && entry.quest().goals.stream().anyMatch(g->g.waiting() || g.stay() || g.type.equals("TALK")))
                 PacketDistributor.sendToServer(new NpcNetwork.ToServer("journalTick",data.page(),NpcNetwork.EMPTY,0,data.filter()));
         }
     }
@@ -108,12 +108,16 @@ final class QuestScreen extends Screen {
         for(int i=0;i<q.goals.size();i++) {
             var goal=q.goals.get(i);
             int current=entry.progress().counts().get(i);
-            text((current==goal.count?"◆ ":"◇ ")+NpcLabels.goal(goal,entry.names())+"   "+NpcLabels.score(goal,current,entry.progress().elapsed().get(i)));
+            text((current==goal.count?"◆ ":"◇ ")+NpcLabels.goal(goal,entry.names())+"   "
+                +NpcLabels.progress(goal,current,entry.progress().elapsed().get(i),entry.names()));
         }
         if(!q.recipient.isEmpty()) text("交付给 · "+entry.names().getOrDefault(q.recipient,q.recipient)
             +(q.option.isEmpty()?"":" ／ 选择「"+entry.names().getOrDefault(q.option,q.option)+"」"));
         else if(q.npcOnly) text("需通过 NPC 对话提交");
-        if(!r.item.isBlank()) text("奖励 · "+item(r.item)+" ×"+r.count);
+        for(int i=0;i<r.size();i++) {
+            var entryItem=r.entry(i);
+            if(!entryItem.item.isBlank()) text("奖励 · "+item(entryItem.item)+" ×"+entryItem.count);
+        }
         if(r.xp>0) text("经验 · "+r.xp);
         if(!r.advancement.isBlank()) text("进度 · "+r.advancement);
         if(r.npcFavor!=0 || r.factionFavor!=0) text("好感变化 · 个人 "+r.npcFavor+" / 阵营 "+r.factionFavor);

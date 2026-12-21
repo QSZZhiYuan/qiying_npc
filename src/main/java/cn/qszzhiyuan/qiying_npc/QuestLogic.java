@@ -39,6 +39,10 @@ final class QuestLogic {
     boolean completed(NpcConfig.Quest q) {return completed(states.getInt(key(q)));}
     int state(NpcConfig.Quest q) { return active(states.getInt(key(q)))?1:completed(q)?2:0; }
     boolean canAccept(NpcConfig.Quest q) {return state(q)!=1 && (q.repeatable || state(q)==0) && unlocked(q);}
+    List<NpcConfig.Quest> offers(NpcConfig.Option option) {
+        if(!option.action.equals("ACCEPT")) return List.of();
+        return option.taskIds().stream().map(lookup).filter(Objects::nonNull).filter(this::canAccept).toList();
+    }
     boolean unlocked(NpcConfig.Quest q) {return catalog==null || catalog.unlocked(q,states);}
     boolean abandon(NpcConfig.Quest q) {
         if(state(q)!=1) return false;
@@ -138,8 +142,8 @@ final class QuestLogic {
             var g=line.condition(i);
             int mask=g.mask();
             // Existing generated "new" accept links also offer a fresh round after completion.
-            if(line instanceof NpcConfig.Option o && "ACCEPT".equals(o.action) && o.quest.equals(g.gate) && (mask&1)!=0) {
-                var q=lookup.apply(o.quest);
+            if(line instanceof NpcConfig.Option o && "ACCEPT".equals(o.action) && o.taskIds().contains(g.gate) && (mask&1)!=0) {
+                var q=lookup.apply(g.gate);
                 if(q!=null && q.repeatable) mask|=8;
             }
             if(matches(g.gate,mask)==any) return any;

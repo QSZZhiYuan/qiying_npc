@@ -31,12 +31,19 @@ final class QuestEvents {
             p.level().dimension().location().toString());
     }
     static boolean accept(ServerPlayer p,QuestLogic book,NpcConfig.Quest q) {
-        if(!book.accept(q)) return false;
-        book.sample(q,now(p),g->inside(p,g));
+        return acceptAll(p,book,List.of(q));
+    }
+    static boolean acceptAll(ServerPlayer p,QuestLogic book,List<NpcConfig.Quest> quests) {
+        var accepted=quests.stream().filter(book::accept).toList();
+        if(accepted.isEmpty()) return false;
+        var start=now(p);
+        for(var q:accepted) {
+            book.sample(q,start,g->inside(p,g));
+            p.displayClientMessage(net.minecraft.network.chat.Component.translatable("qiying.accepted",q.title),false);
+        }
         location(p);
         QuestBlocks.sync(p);
-        QuestTracker.accept(p,q);
-        p.displayClientMessage(net.minecraft.network.chat.Component.translatable("qiying.accepted",q.title),false);
+        QuestTracker.accept(p,accepted);
         return true;
     }
     static void followUp(ServerPlayer p,NpcConfig.Quest completed) {

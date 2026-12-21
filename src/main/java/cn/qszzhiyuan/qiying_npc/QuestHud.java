@@ -25,7 +25,7 @@ final class QuestHud {
             }
             int index=objectives.size();
             objectives.add(label);
-            scores.add(NpcLabels.score(g,board.counts().get(index),board.elapsed().get(index)));
+            scores.add(NpcLabels.progress(g,board.counts().get(index),board.elapsed().get(index),board.names()));
         }
     }
     static void plaque(String json) {

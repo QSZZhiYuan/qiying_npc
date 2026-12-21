@@ -590,7 +590,125 @@ public class EditorChecks {
         crossing.progress(new net.minecraft.world.phys.Vec3(1,0,3));
         check(crossing.progress(new net.minecraft.world.phys.Vec3(2,0,2))>10,"Stay on current branch");
     }
+    private static void multiAcceptChecks() {
+        var c=NpcConfig.fresh();
+        var first=new NpcConfig.Quest();first.id="first";
+        var second=new NpcConfig.Quest();second.id="second";
+        var third=new NpcConfig.Quest();third.id="third";
+        var intro=new QuestCatalog.Chapter();intro.title="开端";first.chapter=intro.id;
+        var locked=new QuestCatalog.Chapter();locked.title="后续";locked.prerequisite=intro.id;third.chapter=locked.id;
+        c.quests.addAll(List.of(first,second,third));
+        var option=new NpcConfig.Option();option.action="ACCEPT";option.quest=first.id;
+        c.dialogue.getFirst().options.add(option);
+        var legacy=NpcConfig.parse(NpcConfig.JSON.toJson(c)).dialogue.getFirst().options.getFirst();
+        check(legacy.taskIds().equals(List.of("first")) && legacy.additionalQuests==null,"Legacy accept binding");
+        option.bindTasks(List.of("first","second","first","third"));
+        option.clean();
+        var saved=NpcConfig.parse(NpcConfig.JSON.toJson(c)).dialogue.getFirst().options.getFirst();
+        check(saved.taskIds().equals(List.of("first","second","third")) && !saved.validTasks(java.util.Set.of("first","second")),
+            "Ordered unique bindings and missing secondary task");
+        var catalog=new QuestCatalog();catalog.replace(c.quests,List.of(intro,locked));
+        var user=new QuestLogic(new CompoundTag(),new CompoundTag(),java.util.UUID.randomUUID(),c,id->0)
+            .global(catalog,new CompoundTag(),id->false);
+        check(user.offers(saved).equals(List.of(first,second)),"Skip locked tasks");
+        check(user.accept(first) && user.offers(saved).equals(List.of(second)),"Skip active tasks");
+        check(user.accept(second) && user.offers(saved).isEmpty(),"No tasks available");
+        check(user.complete(first,g->{}) && user.offers(saved).equals(List.of(third)),"Unlock remaining offer");
+        first.repeatable=true;
+        check(user.offers(saved).equals(List.of(first,third)),"Replay without overwriting active task");
+        check(NpcEdits.rename(c,true,"second","renamed").isEmpty() && option.taskIds().equals(List.of("first","renamed","third")),"Rename secondary");
+        NpcEdits.deleteQuest(c,first);
+        check(option.quest.equals("renamed") && option.action.equals("ACCEPT"),"Promote next after deletion");
+        NpcEdits.remap(c,java.util.Map.of("third","renamed","renamed","third"));
+        check(option.taskIds().equals(List.of("third","renamed")),"Swap references");
+        NpcEdits.detach(c,java.util.Set.of("third","renamed"));
+        check(option.action.equals("NONE") && option.taskIds().isEmpty(),"Clear last binding");
+        System.out.println("Multi-accept, chapter lock, repeat, migration, rename, removal and validation passed");
+    }
+    private static void targetChecks() {
+        var id=java.util.UUID.randomUUID();var other=java.util.UUID.randomUUID();
+        var goal=new NpcConfig.Goal("TALK",id.toString(),1);
+        String key=goal.key();
+        goal.hint="交谈 · 2.2 格  雏克（当前）";goal.clean();
+        check(goal.hint.equals("交谈 · 雏克") && key.equals(goal.key()),"Legacy picker hint");
+        goal.hint="走 2.2 格  找雏克（当前）";goal.clean();
+        check(goal.hint.equals("走 2.2 格  找雏克（当前）"),"Preserve custom hint");
+        var pos=new net.minecraft.world.phys.Vec3(3,4,0);
+        var range=NpcTargets.Range.nearby(net.minecraft.world.phys.Vec3.ZERO,pos,true);
+        check(range.location().equals("5.0 格") && NpcTargets.Range.nearby(pos,pos,false).location().equals("约 0.0 格"),"Range formatting");
+        var names=java.util.Map.of("range:"+id,range.location());
+        check(NpcLabels.progress(goal,0,0,names).equals("5.0 格  0/1") && NpcLabels.progress(goal,1,0,names).equals("1/1"),"Pending distance only");
+        var index=new NpcTargets();
+        index.remember(id,id,"minecraft:overworld",pos);index.remember(id,other,"minecraft:overworld",pos);
+        check(index.forget(id,id) && index.known(id),"Shared instance remains");
+        var root=new CompoundTag();var profiles=new CompoundTag();root.put("Profiles",profiles);
+        for(var profile:List.of(id,other)) {
+            var data=new CompoundTag();data.putString("Config",NpcConfig.JSON.toJson(NpcConfig.fresh()));
+            index.save(profile,data);profiles.put(profile.toString(),data);
+        }
+        var copy=NpcWorld.load(root,null);
+        check(copy.selectable(id) && !copy.selectable(other) && copy.lookup(other)!=null,"Old archive and unloaded same-name profile");
+        copy=NpcWorld.load(copy.save(new CompoundTag(),null),null);
+        check(copy.selectable(id) && !copy.selectable(other),"Saved selection eligibility");
+        check(index.forget(id,other) && !index.known(id),"Delete last instance");
+        System.out.println("Archived NPCs, shared instances, unloaded targets, distance and custom text passed");
+    }
+    private static void commandChecks() {
+        var c=NpcConfig.fresh();
+        var o=new NpcConfig.Option(); c.dialogue.getFirst().options.add(o);
+        var task=new NpcConfig.Quest();c.quests.add(task);
+        o.commands="give @s minecraft:apple 1";
+        check(NpcActions.fromEntity(c)==c && !NpcActions.hasConsole(c),"Old commands remain player commands");
+        o.console=true;o.commands="give {player} minecraft:apple 1";
+        task.commands="tag {uuid} add registered";task.console=true;
+        var copy=NpcConfig.parse(NpcConfig.JSON.toJson(c));
+        check(NpcActions.hasConsole(copy) && copy.quests.getFirst().console && copy.quests.getFirst().commands.equals(task.commands),"Console persistence");
+        var untrusted=NpcActions.fromEntity(copy);
+        check(!NpcActions.hasConsole(untrusted) && untrusted.quests.getFirst().commands.isEmpty()
+            && untrusted.dialogue.getFirst().options.getFirst().commands.isEmpty() && NpcActions.hasConsole(copy),"Discard console commands from entity-only data");
+        check(NpcActions.expand("give {player} {uuid} @p @s","Steve_1","id").equals("give Steve_1 id @p @s"),"Command player placeholders");
+        check(NpcActions.expand("{player}","invalid name","id").equals("id"),"Fallback to UUID");
+        check(NpcActions.valid("a\n".repeat(12)) && !NpcActions.valid("a\n".repeat(13)) && !NpcActions.valid("a".repeat(1025)),"Command limits");
+        System.out.println("Player and console command persistence, trust, placeholders and limits passed");
+    }
+    private static void rewardChecks() {
+        var c=NpcConfig.parse("""
+            {"dialogue":[{"options":[{"reward":{"item":"minecraft:diamond","count":3,"xp":25,"npcFavor":6}}]}]}
+            """);
+        var r=c.dialogue.getFirst().options.getFirst().reward;
+        check(r.hasReward() && r.size()==1 && r.count==3 && r.item.equals("minecraft:diamond")
+            && !NpcConfig.JSON.toJson(r).contains("additionalItems"),"Legacy single reward");
+        r.addItem();r.entry(1).item=RewardItems.HEALING;r.entry(1).count=2;
+        r.addItem();r.entry(2).item="minecraft:emerald";r.entry(2).count=7;
+        r.addItem();
+        c.main="minecraft:diamond_sword[minecraft:damage=33]";
+        c.head="minecraft:diamond_helmet[minecraft:damage=3]";
+        var trade=new NpcConfig.Trade();trade.cost=RewardItems.HEALING;trade.result=c.main;c.trades.add(trade);
+        var loot=new NpcConfig.Loot();loot.item=RewardItems.HEALING;c.loot.add(loot);
+        var copy=NpcConfig.parse(NpcConfig.JSON.toJson(c));
+        check(copy.main.equals(c.main) && copy.head.equals(c.head) && copy.trades.getFirst().cost.equals(trade.cost)
+            && copy.trades.getFirst().result.equals(c.main) && copy.loot.getFirst().item.equals(loot.item),"Component inventory");
+        var reward=copy.dialogue.getFirst().options.getFirst().reward;
+        check(reward.size()==3 && reward.item.equals("minecraft:diamond") && reward.count==3
+            && reward.entry(1).item.equals(RewardItems.HEALING) && reward.entry(1).count==2
+            && reward.entry(2).item.equals("minecraft:emerald") && reward.entry(2).count==7,"Independent stacks");
+        reward.removeItem(0);
+        check(reward.size()==2 && reward.item.equals(RewardItems.HEALING) && reward.count==2
+            && reward.xp==25 && reward.npcFavor==6,"Promote first item and preserve effects");
+        reward.item="";reward.clean();
+        check(reward.item.equals("minecraft:emerald") && reward.count==7 && reward.additionalItems==null,"Empty first item");
+        reward.removeItem(0);check(reward.hasReward() && reward.count==1 && reward.item.isBlank(),"Keep non-item effects");
+        reward.xp=reward.npcFavor=0;check(!reward.hasReward(),"No claim for empty reward");
+        for(int i=0;i<30;i++) reward.addItem();
+        check(reward.size()==NpcConfig.Reward.MAX_ITEMS,"Reward editor limit");
+        reward.entry(2).item=RewardItems.HEALING;reward.entry(2).count=80;
+        check(reward.hasReward(),"Later items count for claims");
+        reward.clean();check(reward.count==64 && reward.size()==1,"Clean empty rows and limit amount");
+        System.out.println("Legacy and multiple rewards, independent counts, first removal and equipment components passed");
+    }
     public static void main(String[] args) throws Exception {
+        commandChecks();rewardChecks();
+        multiAcceptChecks();targetChecks();
         testGuidance();
         var steve=NpcConfig.fresh().clean();
         check(steve.attack.equals("animation.steve.attack"),"Legacy default attack");

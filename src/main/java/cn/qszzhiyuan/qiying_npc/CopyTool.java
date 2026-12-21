@@ -105,7 +105,7 @@ final class CopyTool extends Item {
             if(!config.route.quest.isEmpty()) references.add(config.route.quest);
             for(var n:config.dialogue) {
                 collect(references,n);
-                for(var o:n.options) {collect(references,o);if(!o.quest.isEmpty()) references.add(o.quest);}
+                for(var o:n.options) {collect(references,o);references.addAll(o.taskIds());}
             }
             references.removeIf(id->world.tasks.get(id)!=null);
             if(!references.isEmpty()) {tip(p,"当前世界缺少模板引用的任务 · "+references.iterator().next());return;}
@@ -115,7 +115,9 @@ final class CopyTool extends Item {
             if(error!=null) {p.displayClientMessage(Component.translatable(error),true);return;}
             if(!NpcNetwork.fits(config)) {tip(p,"模板过大");return;}
             if(cage) {
-                var stack=spawner(config);
+                var profile=UUID.randomUUID();
+                if(NpcActions.hasConsole(config)) world.registerSpawner(profile,config);
+                var stack=spawner(profile,config);
                 if(!p.getInventory().add(stack)) p.drop(stack,false);
                 tip(p,"已获得 NPC 刷怪笼");return;
             }
@@ -130,10 +132,10 @@ final class CopyTool extends Item {
     private static void collect(Set<String> refs,NpcConfig.Line line) {
         for(int i=0;i<line.questCount();i++) refs.add(line.condition(i).gate);
     }
-    static ItemStack spawner(NpcConfig config) {
+    static ItemStack spawner(UUID profile,NpcConfig config) {
         var entity=new CompoundTag();entity.putString("id",QiyingNpc.NPC.getId().toString());
-        entity.putUUID("QiyingProfile",UUID.randomUUID());entity.putBoolean("QiyingNatural",true);
-        entity.putBoolean("QiyingSpawner",true);entity.putString("QiyingConfig",NpcConfig.JSON.toJson(config));
+        entity.putUUID("QiyingProfile",profile);entity.putBoolean("QiyingNatural",true);
+        entity.putBoolean("QiyingSpawner",true);entity.putString("QiyingConfig",NpcConfig.JSON.toJson(NpcActions.fromEntity(config)));
         var spawn=new CompoundTag();spawn.put("entity",entity);
         var tag=new CompoundTag();tag.put("SpawnData",spawn);tag.putShort("Delay",(short)20);
         var stack=new ItemStack(Items.SPAWNER);

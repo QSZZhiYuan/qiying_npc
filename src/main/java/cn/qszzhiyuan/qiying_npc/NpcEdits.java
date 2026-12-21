@@ -7,13 +7,6 @@ import java.util.List;
 final class NpcEdits {
     private NpcEdits() {}
 
-    private static void changeGate(NpcConfig.Line line,String old,String id) {
-        for(int i=line.questCount()-1;i>=0;i--) if(line.condition(i).gate.equals(old)) {
-            if(id==null) line.removeGate(i);
-            else line.condition(i).gate=id;
-        }
-    }
-
     // Rebase an NPC-only edit on the latest global catalogue, matching by
     // stable identity so a reused task ID never attaches to an unrelated quest.
     static void rebase(NpcConfig config,java.util.Map<String,String> original,QuestCatalog current) {
@@ -36,7 +29,10 @@ final class NpcEdits {
             changed|=remapLine(n,ids);
             for(var o:n.options) {
                 changed|=remapLine(o,ids);
-                if(ids.containsKey(o.quest)) {o.quest=ids.get(o.quest);changed=true;}
+                var tasks=o.taskIds();
+                if(tasks.stream().anyMatch(ids::containsKey)) {
+                    o.bindTasks(tasks.stream().map(id->ids.getOrDefault(id,id)).toList());changed=true;
+                }
             }
         }
         return changed;
@@ -59,19 +55,13 @@ final class NpcEdits {
                 if(q.followUp.equals(old)) q.followUp=id;
                 for(var g:q.goals) if(g.type.equals("QUEST") && g.target.equals(old)) g.target=id;
             }
-            if(c.openingQuest.equals(old)) c.openingQuest=id;
-            if(c.route.quest.equals(old)) c.route.quest=id;
-            for(var n:c.dialogue) {
-                changeGate(n,old,id);
-                for(var o:n.options) changeGate(o,old,id);
-            }
+            remap(c,java.util.Map.of(old,id));
         }
         else {
             c.node(old).id=id; c.remapOpening(old,id);
             if (old.equals(c.opening)) c.opening=id;
         }
         for (var n:c.dialogue) for (var o:n.options) {
-            if (task && old.equals(o.quest)) o.quest=id;
             if (!task && old.equals(o.next)) o.next=id;
         }
         return "";
@@ -103,8 +93,11 @@ final class NpcEdits {
             changed|=detachLine(node,removed);
             for(var o:node.options) {
                 changed|=detachLine(o,removed);
-                if(removed.contains(o.quest)) {
-                    o.action="NONE";o.quest="";changed=true;
+                var tasks=o.taskIds();
+                if(tasks.stream().anyMatch(removed::contains)) {
+                    o.bindTasks(tasks.stream().filter(id->!removed.contains(id)).toList());
+                    if(o.quest.isEmpty()) o.action="NONE";
+                    changed=true;
                 }
             }
         }
@@ -120,7 +113,7 @@ final class NpcEdits {
         var additions=new ArrayList<NpcConfig.Option>();
         for (String action:List.of("ACCEPT","COMPLETE")) {
             if(action.equals("COMPLETE") && !q.recipient.isEmpty()) continue;
-            if (node.options.stream().anyMatch(o->o.action.equals(action) && o.quest.equals(q.id))) continue;
+            if (node.options.stream().anyMatch(o->o.action.equals(action) && o.taskIds().contains(q.id))) continue;
             var o=new NpcConfig.Option();
             o.action=action;
             o.quest=q.id;
@@ -139,7 +132,7 @@ final class NpcEdits {
     // Build the whole branch only when both the directory and the source have space.
     static String hunt(NpcConfig config,NpcConfig.Node source,NpcConfig.Quest task) {
         if(config.dialogue.size()>=24 || source.options.size()>5) return "需要一个空段落名额和三个选项空位";
-        if(source.options.stream().anyMatch(o->o.quest.equals(task.id) || java.util.stream.IntStream.range(0,o.questCount()).anyMatch(i->o.condition(i).gate.equals(task.id))))
+        if(source.options.stream().anyMatch(o->o.taskIds().contains(task.id) || java.util.stream.IntStream.range(0,o.questCount()).anyMatch(i->o.condition(i).gate.equals(task.id))))
             return "该段已有此任务的选项，请选择其他段落";
         if(!source.when.equals("ANY")) return "请选择不限制任务状态的段落";
         var report=new NpcConfig.Node();

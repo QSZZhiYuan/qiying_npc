@@ -17,9 +17,9 @@ final class QuestTracker {
         if(task==null) data.remove(KEY);else data.putString(KEY,task.progressKey);
         sync(p);
     }
-    static void accept(ServerPlayer p,NpcConfig.Quest q) {
-        track(p,q);
-        if(q.startPlaque) plaque(p,"接取任务",q.title);
+    static void accept(ServerPlayer p,List<NpcConfig.Quest> accepted) {
+        track(p,accepted.getLast());
+        for(var q:accepted) if(q.startPlaque) plaque(p,"接取任务",q.title);
     }
     static void complete(ServerPlayer p,NpcConfig.Quest q,boolean replay) {
         sync(p);
@@ -54,7 +54,7 @@ final class QuestTracker {
         GuideTool.sync(p,q,snapshot.counts());
         var ch=world.tasks.chapter(q.chapter);
         var names=new HashMap<String,String>();
-        NpcNetwork.describe(world,q,names);
+        NpcNetwork.describe(world,q,names,p);
         var board=new Board(ch==null?"未分章":ch.title,q.title,world.tasks.marker(q),q.goals,snapshot.counts(),snapshot.elapsed(),names,snapshot.ready(),
             !q.recipient.isEmpty()?names.getOrDefault(q.recipient,"指定 NPC"):q.npcOnly?"NPC":"任务日志");
         if(!board.equals(last.put(p,board))) PacketDistributor.sendToPlayer(p,new NpcNetwork.ToClient("tracking",0,NpcConfig.JSON.toJson(board)));
