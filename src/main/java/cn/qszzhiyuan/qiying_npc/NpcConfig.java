@@ -237,11 +237,30 @@ public final class NpcConfig {
         }
     }
     public static final class Node extends Line {
+        private static final String OLD_GREETING="你好，旅行者。";
         public boolean intro;
-        public String id = "start", text = "你好，旅行者。", motion = "";
+        public String id = "start", text = "", motion = "";
+        // Older worlds stored the sample as real text. Allow typing that same line intentionally.
+        private Boolean keepGreeting;
         public boolean leave = true;
         public List<Option> options = new ArrayList<>();
+        void editText(String value) {
+            text=value;
+            keepGreeting=OLD_GREETING.equals(value)?true:null;
+        }
+        boolean hasContent(boolean hasChoices) {
+            return !text.isBlank() || !sound.isBlank() || !motion.isBlank() || hasChoices;
+        }
         void clean() { cleanLine(); id = key(id); text = text(text, 420); motion = text(motion,160).trim(); options = list(options, 8, Option::clean); }
+    }
+    boolean legacyGreeting() {
+        if(dialogue.size()!=1 || !opening.equals("start") || !openingQuest.isEmpty() || !finale.isBlank()) return false;
+        var n=dialogue.getFirst();
+        return n.id.equals(opening) && Node.OLD_GREETING.equals(n.text) && !Boolean.TRUE.equals(n.keepGreeting)
+            && n.leave && n.options.isEmpty() && n.conditionCount()==0 && n.sound.isBlank() && n.motion.isBlank();
+    }
+    boolean hasDialogue() {
+        return !legacyGreeting() && dialogue.stream().anyMatch(n->n.hasContent(!n.options.isEmpty()));
     }
     public static final class Option extends Line {
         public String commands = "";
@@ -301,12 +320,22 @@ public final class NpcConfig {
         public boolean progressBar=true;
         public String hint="", timeUnit="SECONDS";
         public int timeValue;
-        public boolean realTime=true;
+        public boolean realTime=true, retryOnTimeout=true;
+        public String killArea="ANY", areaId="";
+        boolean deadline() {return type.equals("LIMIT");}
+        boolean killPoint() {return type.equals("KILL") && killArea.equals("POSITION");}
+        boolean inRadius(String dimension,double x,double y,double z) {
+            if(point==null || !point.dimension.equals(dimension)) return false;
+            double dx=x-point.x,dy=y-point.y,dz=z-point.z;
+            return dx*dx+dy*dy+dz*dz<=radius*radius;
+        }
         boolean location() {return type.equals("POSITION") || type.equals("STRUCTURE") || type.equals("BIOME");}
         boolean waiting() {return type.equals("WAIT");}
         boolean stay() {return location() && timeValue>0;}
         boolean days() {return waiting() && timeUnit.equals("DAYS");}
-        int duration() {return timeValue*(timeUnit.equals("MINUTES")?60:1);}
+        long duration() {
+            return timeValue*switch(timeUnit) {case "HOURS" -> 3600L;case "MINUTES" -> 60L;default -> 1L;};
+        }
         public Point point;
         public Goal() {}
         Goal(String type, String target, int count) { this.type=type; this.target=target; this.count=count; }
@@ -314,15 +343,18 @@ public final class NpcConfig {
         int ticks() { return (int)Math.ceil(seconds*20); }
         void clean() {
             type = oneOf(type,"INVALID","ITEM","KILL","POSITION","STRUCTURE","BIOME","TALK",
-                "CRAFT","ADVANCEMENT","QUEST","PLACE","BREAK","CLICK","WAIT");
+                "CRAFT","ADVANCEMENT","QUEST","PLACE","BREAK","CLICK","WAIT","LIMIT");
             hint=text(hint,180).strip();
-            timeUnit=oneOf(timeUnit,"SECONDS","MINUTES","DAYS");
+            timeUnit=deadline()?oneOf(timeUnit,"SECONDS","MINUTES","HOURS"):oneOf(timeUnit,"SECONDS","MINUTES","DAYS");
             if(!waiting() && timeUnit.equals("DAYS")) timeUnit="SECONDS";
-            timeValue=waiting() || location()?limit(timeValue,waiting()?1:0,999999):0;
+            timeValue=waiting() || deadline() || location()?limit(timeValue,waiting()?1:0,999999):0;
+            if(!deadline()) retryOnTimeout=true;
+            killArea=type.equals("KILL")?oneOf(killArea,"ANY","POSITION","BIOME","STRUCTURE"):"ANY";
+            areaId=killArea.equals("BIOME") || killArea.equals("STRUCTURE")?resourceOrTag(areaId):"";
             count = limit(count,1,switch(type) {case "KILL","ITEM","CRAFT","CLICK","PLACE","BREAK" -> 9999; default -> 1;});
             radius = limit(radius,1,512);
             target = text(target,220).trim();
-            if(!block() && !type.equals("POSITION")) point=null;
+            if(!block() && !type.equals("POSITION") && !killPoint()) point=null;
             if(point!=null) {
                 point.clean();
                 if(block()) { point.x=Math.floor(point.x); point.y=Math.floor(point.y); point.z=Math.floor(point.z); }
@@ -331,19 +363,28 @@ public final class NpcConfig {
             seconds=type.equals("CLICK")?bound(seconds,0,0,3600):0;
             held=type.equals("CLICK") && held!=null && !held.isBlank()?java.util.Objects.toString(ResourceLocation.tryParse(held.trim()),"invalid item"):"";
             switch(type) {
-                case "POSITION","WAIT" -> target="";
+                case "POSITION","WAIT","LIMIT" -> target="";
                 case "TALK" -> {
                     // Older editors copied the picker row into the editable hint.
                     var old=OLD_TALK_HINT.matcher(hint);
                     if(old.matches()) hint="交谈 · "+old.group(1);
                 }
                 case "QUEST" -> target=NpcConfig.key(target);
-                default -> target=target.startsWith("#") ? "#"+id(target.substring(1)) : id(target);
+                default -> target=resourceOrTag(target);
             }
+        }
+        private static String resourceOrTag(String value) {
+            String key=text(value,220).trim();
+            return key.startsWith("#")?"#"+id(key.substring(1)):id(key);
         }
         private static final java.util.regex.Pattern OLD_TALK_HINT=java.util.regex.Pattern.compile(
             "交谈 · (?:[0-9]+[.][0-9] 格|未加载|[a-z0-9_.-]+:[a-z0-9_./-]+)  (.+?)(?:（当前）)?");
         String key() {
+            if(deadline()) return "LIMIT"; // One deadline per quest, regardless of duration.
+            if(type.equals("KILL") && !killArea.equals("ANY")) {
+                String region=point==null?areaId:point.dimension+":"+point.x+":"+point.y+":"+point.z+":"+radius;
+                return "KILL:"+target+":"+killArea+":"+region;
+            }
             if(waiting()) return "WAIT:"+(realTime?"real":"game")+(days()?":day:":":sec:")+duration();
             String base=type+":"+(point==null ? target : point.dimension+":"+point.x+":"+point.y+":"+point.z);
             if(block()) return base+":"+target+(type.equals("CLICK")?":"+button+":"+held+":"+ticks():"");
@@ -362,6 +403,10 @@ public final class NpcConfig {
         public Boolean console;
         public String category="";
         public int marker=-1;
+        Goal deadline() {
+            for(var goal:goals) if(goal.deadline()) return goal;
+            return null;
+        }
         boolean canSubmit(String npc,String choice) {
             return (recipient.isEmpty() || recipient.equals(npc)) && (option.isEmpty() || option.equals(choice));
         }

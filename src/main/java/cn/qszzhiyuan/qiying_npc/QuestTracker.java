@@ -7,7 +7,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 /** One stable quest key per character. Only publish changed progress to its owner. */
 final class QuestTracker {
     static final String KEY="QiyingTrackedQuest";
-    record Board(String chapter,String title,int color,List<NpcConfig.Goal> goals,List<Integer> counts,List<Integer> elapsed,
+    record Board(String chapter,String title,int color,List<NpcConfig.Goal> goals,List<Integer> counts,List<Long> elapsed,
                  Map<String,String> names,boolean ready,String recipient) {}
     record Plaque(String event,String title) {}
     private static final Map<ServerPlayer,Board> last=new WeakHashMap<>();

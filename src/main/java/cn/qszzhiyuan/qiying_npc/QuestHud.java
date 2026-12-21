@@ -21,7 +21,8 @@ final class QuestHud {
             if(g.hint.isBlank() && g.point!=null) {
                 var p=g.point;
                 String xyz=(int)Math.floor(p.x)+", "+(int)Math.floor(p.y)+", "+(int)Math.floor(p.z);
-                label=(g.block()?label.split("  ",2)[0]:g.stay()?"停留":"到达")+"  ("+xyz+")";
+                if(g.killPoint()) label="击杀 · "+NpcLabels.entity(g.target)+" ("+xyz+") ±"+g.radius;
+                else label=(g.block()?label.split("  ",2)[0]:g.stay()?"停留":"到达")+"  ("+xyz+")";
             }
             int index=objectives.size();
             objectives.add(label);
@@ -67,7 +68,8 @@ final class QuestHud {
                 var goal=board.goals().get(i);int n=board.counts().get(i);
                 String score=scores.get(i);
                 int y=32+i*12,rx=span-6-f.width(score);
-                int tint=n==goal.count?0xffa6e8ad:0xfff3e8cf;
+                int tint=goal.deadline()?(goal.duration()-board.elapsed().get(i)<=30?0xffff9675:0xffffdc83)
+                    :n==goal.count?0xffa6e8ad:0xfff3e8cf;
                 g.drawString(f,fit(f,objectives.get(i),rx-13),8,y,tint);
                 g.drawString(f,score,rx,y,tint);
             }

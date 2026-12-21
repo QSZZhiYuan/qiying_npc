@@ -12,7 +12,10 @@ final class QuestLogic {
     private final ToIntFunction<String> inventory;
     private Function<String,NpcConfig.Quest> lookup;
     private Predicate<String> advancement=id->false;
+    private Predicate<NpcConfig.Goal> pendingVisit;
     private QuestCatalog catalog;
+    private final LongSupplier clock;
+    private static final int TIMEOUT_LOCK=4;
     private CompoundTag issuers=new CompoundTag();
     QuestLogic global(QuestCatalog tasks,CompoundTag acceptedFrom,Predicate<String> hasAdvancement) {
         catalog=tasks; lookup=tasks::get; issuers=acceptedFrom; advancement=hasAdvancement;
@@ -23,6 +26,11 @@ final class QuestLogic {
         this(states, progress, new CompoundTag(), profile, config, inventory);
     }
     QuestLogic(CompoundTag states, CompoundTag progress, CompoundTag favor, UUID profile, NpcConfig config, ToIntFunction<String> inventory) {
+        this(states,progress,favor,profile,config,inventory,System::currentTimeMillis);
+    }
+    QuestLogic(CompoundTag states,CompoundTag progress,CompoundTag favor,UUID profile,NpcConfig config,
+               ToIntFunction<String> inventory,LongSupplier clock) {
+        this.clock=clock;
         this.favor=favor; lookup=config::quest;
         this.states=states; this.progress=progress; this.profile=profile; this.config=config; this.inventory=inventory;
     }
@@ -38,14 +46,37 @@ final class QuestLogic {
     }
     boolean completed(NpcConfig.Quest q) {return completed(states.getInt(key(q)));}
     int state(NpcConfig.Quest q) { return active(states.getInt(key(q)))?1:completed(q)?2:0; }
-    boolean canAccept(NpcConfig.Quest q) {return state(q)!=1 && (q.repeatable || state(q)==0) && unlocked(q);}
+    boolean locked(NpcConfig.Quest q) {return (states.getInt(key(q))&TIMEOUT_LOCK)!=0;}
+    boolean canAccept(NpcConfig.Quest q) {return !locked(q) && state(q)!=1 && (q.repeatable || !completed(q)) && unlocked(q);}
     List<NpcConfig.Quest> offers(NpcConfig.Option option) {
         if(!option.action.equals("ACCEPT")) return List.of();
         return option.taskIds().stream().map(lookup).filter(Objects::nonNull).filter(this::canAccept).toList();
     }
     boolean unlocked(NpcConfig.Quest q) {return catalog==null || catalog.unlocked(q,states);}
+    private long remaining(NpcConfig.Quest q,NpcConfig.Goal limit) {
+        var data=progress.getCompound(key(q));
+        long now=clock.getAsLong();
+        // An administrator may add a time limit to an already active quest.
+        if(!data.contains("LimitStart")) {
+            QuestTimers.beginLimit(data,now);
+            progress.put(key(q),data);
+        }
+        return QuestTimers.remaining(data,limit,now);
+    }
+    boolean expire(NpcConfig.Quest q) {
+        var limit=q.deadline();
+        if(limit==null || state(q)!=1 || remaining(q,limit)>0) return false;
+        endRound(q);
+        if(!limit.retryOnTimeout) states.putInt(key(q),states.getInt(key(q))|TIMEOUT_LOCK);
+        return true;
+    }
     boolean abandon(NpcConfig.Quest q) {
-        if(state(q)!=1) return false;
+        var limit=q.deadline();
+        if(state(q)!=1 || limit!=null && remaining(q,limit)==0) return false;
+        endRound(q);
+        return true;
+    }
+    private void endRound(NpcConfig.Quest q) {
         if(completed(q)) {
             states.putInt(key(q),2);
             var data=progress.getCompound(key(q));
@@ -55,16 +86,16 @@ final class QuestLogic {
             issuers.remove(key(q));
         }
         progress.remove(key(q));
-        return true;
     }
     boolean accept(NpcConfig.Quest q) {
         if(!canAccept(q)) return false;
-        boolean replay=completed(q);
+        boolean replay=completed(q), timed=q.deadline()!=null;
         progress.remove(key(q));
-        if(replay) {
+        if(replay || timed) {
             var data=new CompoundTag();
-            var prior=QuestCatalog.issuer(issuers,q);
+            var prior=replay?QuestCatalog.issuer(issuers,q):null;
             if(prior!=null) data.putUUID("PriorIssuer",prior);
+            if(timed) QuestTimers.beginLimit(data,clock.getAsLong());
             progress.put(key(q),data);
         }
         states.putInt(key(q),replay?3:1);
@@ -78,7 +109,7 @@ final class QuestLogic {
         if(state(q)!=1) return;
         var data=progress.getCompound(key(q));
         for(var g:q.goals) {
-            if(g.waiting() || g.stay() || g.type.equals("ITEM") || g.type.equals("QUEST") || g.type.equals("ADVANCEMENT")) continue;
+            if(g.deadline() || g.waiting() || g.stay() || g.type.equals("ITEM") || g.type.equals("QUEST") || g.type.equals("ADVANCEMENT")) continue;
             String id=g.key(); int before=data.getInt(id);
             if(before<g.count && matches.test(g)) {
                 data.putInt(id,Math.min(g.count,before+amount));
@@ -94,12 +125,21 @@ final class QuestLogic {
             if(!progress.contains(key(q))) progress.put(key(q),data);
         }
     }
-    record Snapshot(List<Integer> counts,List<Integer> elapsed,boolean ready) {}
+    record Snapshot(List<Integer> counts,List<Long> elapsed,boolean ready) {}
     Snapshot inspect(NpcConfig.Quest q) {
         var data=progress.getCompound(key(q));
-        List<Integer> counts=new ArrayList<>(),elapsed=new ArrayList<>();
+        List<Integer> counts=new ArrayList<>();
+        List<Long> elapsed=new ArrayList<>();
         boolean ready=true;
         for(var g:q.goals) {
+            if(g.deadline()) {
+                long left=state(q)==1?remaining(q,g):0;
+                boolean valid=left>0 || state(q)==2;
+                counts.add(valid?1:0);
+                elapsed.add(g.duration()-left);
+                if(!valid) ready=false;
+                continue;
+            }
             int count=state(q)==2?g.count:switch(g.type) {
                 case "ITEM" -> inventory.applyAsInt(g.target);
                 case "QUEST" -> {
@@ -107,7 +147,8 @@ final class QuestLogic {
                     yield required!=null && completed(required)?1:0;
                 }
                 case "ADVANCEMENT" -> advancement.test(g.target)?1:0;
-                default -> data.getInt(g.key());
+                default -> pendingVisit!=null && !g.stay() && state(q)==1 && pendingVisit.test(g)
+                    ? g.count : data.getInt(g.key());
             };
             counts.add(Math.min(g.count,count));
             elapsed.add(!g.waiting() && !g.stay()?0:count>=g.count?g.duration():QuestTimers.elapsed(data,g));
@@ -172,5 +213,20 @@ final class QuestLogic {
         List<Integer> indices=new ArrayList<>();
         if(n!=null && visible(n)) for(int i=0;i<n.options.size();i++) if(visible(n.options.get(i))) indices.add(i);
         return indices;
+    }
+    record Dialogue(NpcConfig.Node node,List<Integer> choices) {}
+    // Preview the visit so a TALK goal can unlock its own hand-in on the first click.
+    // Do not write progress until there is a real opening for this player.
+    Dialogue dialogue(String id,Predicate<NpcConfig.Goal> visit,Predicate<NpcConfig.Option> available) {
+        if(!config.hasDialogue()) return null;
+        pendingVisit=visit;
+        try {
+            var node=resolve(id);
+            if(node==null) return null;
+            var visible=choices(node).stream().filter(i->available.test(node.options.get(i))).toList();
+            return node.hasContent(!visible.isEmpty())?new Dialogue(node,visible):null;
+        } finally {
+            pendingVisit=null;
+        }
     }
 }

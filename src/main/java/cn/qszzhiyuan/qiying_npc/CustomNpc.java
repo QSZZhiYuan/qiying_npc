@@ -480,11 +480,9 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
         }
         boolean edit = p.getItemInHand(hand).is(QiyingNpc.EDITOR.get());
         if (!edit && !p.getItemInHand(hand).isEmpty()) return InteractionResult.PASS;
-        if (p instanceof ServerPlayer sp) {
-            if (edit) return NpcNetwork.openEditor(sp, this);
-            NpcNetwork.start(sp, this);
-        }
-        return InteractionResult.sidedSuccess(level().isClientSide);
+        if (edit) return p instanceof ServerPlayer sp?NpcNetwork.openEditor(sp,this):InteractionResult.SUCCESS;
+        // The server alone knows which opening is visible. Wait for its success before swinging.
+        return p instanceof ServerPlayer sp?NpcNetwork.start(sp,this):InteractionResult.CONSUME;
     }
     @Override public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);

@@ -8,6 +8,8 @@
   "qiying.bad_node": "保存失败：请检查对话编号、开场编号和跳转。",
   "qiying.stale": "配置已被修改，请重新打开编辑器。",
   "qiying.saved": "NPC 配置已保存。",
+  "qiying.timeout_retry": "任务「%s」已超时，本轮失败。可以重新接取。",
+  "qiying.timeout_locked": "任务「%s」已超时，本轮失败。无法重新接取。",
   "qiying.accepted": "接取任务：%s",
   "qiying.completed": "完成任务：%s",
   "qiying.requirements": "还有目标未完成，请查看任务日志。",

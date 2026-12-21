@@ -44,24 +44,35 @@ final class NpcLabels {
     static String goal(NpcConfig.Goal goal,Map<String,String> names) {
         return goal.hint.isBlank()?generated(goal,names):goal.hint;
     }
-    static String progress(NpcConfig.Goal goal,int count,int elapsed,Map<String,String> names) {
+    static String progress(NpcConfig.Goal goal,int count,long elapsed,Map<String,String> names) {
         String score=score(goal,count,elapsed);
         if(count>=goal.count || !goal.type.equals("TALK")) return score;
         String range=names.get("range:"+goal.target);
         return range==null?score:range+"  "+score;
     }
-    static String score(NpcConfig.Goal goal,int count,int elapsed) {
+    static String score(NpcConfig.Goal goal,int count,long elapsed) {
+        if(goal.deadline()) {
+            long remaining=goal.duration()-elapsed;
+            return remaining>0?"剩余 "+clock(remaining):count>0?"已按时完成":"已超时";
+        }
         if(!goal.waiting() && !goal.stay()) return count+"/"+goal.count;
         if(goal.days()) return elapsed+"/"+goal.timeValue+" 天";
         if(goal.duration()<60) return elapsed+"/"+goal.duration()+" 秒";
         return clock(elapsed)+"/"+clock(goal.duration());
     }
-    private static String clock(int seconds) {
-        return (seconds/60)+":"+(seconds%60<10?"0":"")+(seconds%60);
+    private static String clock(long seconds) {
+        String minutes=seconds>=3600?seconds/3600+":"+twoDigits(seconds/60%60):Long.toString(seconds/60);
+        return minutes+":"+twoDigits(seconds%60);
     }
+    private static String twoDigits(long n) {return n<10?"0"+n:Long.toString(n);}
     static String generated(NpcConfig.Goal goal,Map<String,String> names) {
-        String duration=goal.timeValue+(goal.timeUnit.equals("MINUTES")?" 分钟":" 秒");
+        String duration=goal.timeValue+switch(goal.timeUnit) {
+            case "HOURS" -> " 小时";
+            case "MINUTES" -> " 分钟";
+            default -> " 秒";
+        };
         String label=switch(goal.type) {
+            case "LIMIT" -> "限时 · "+duration+"内交付";
             case "WAIT" -> (goal.realTime?"现实":"游戏")+(goal.days()?" · 等到第 "+goal.timeValue+" 天":" · 等待 "+duration);
             case "CRAFT" -> "合成 · "+item(goal.target);
             case "ADVANCEMENT" -> "达成进度 · "+names.getOrDefault("adv:"+goal.target,goal.target);
@@ -77,7 +88,15 @@ final class NpcLabels {
                 yield action+" · "+block(goal.target)+(t==null?"":"  "+t.dimension+" ("+(int)Math.floor(t.x)+", "+(int)Math.floor(t.y)+", "+(int)Math.floor(t.z)+")");
             }
             case "ITEM" -> "交付 · "+item(goal.target);
-            case "KILL" -> "击杀 · "+entity(goal.target);
+            case "KILL" -> "击杀 · "+entity(goal.target)+switch(goal.killArea) {
+                case "BIOME" -> " · 群系 "+place(goal.areaId,true);
+                case "STRUCTURE" -> " · 结构 "+place(goal.areaId,false);
+                case "POSITION" -> {
+                    var t=goal.point;
+                    yield t==null?" · 未设置坐标":" · "+t.dimension+" ("+t.x+", "+t.y+", "+t.z+") 半径 "+goal.radius+" 格";
+                }
+                default -> "";
+            };
             case "TALK" -> "交谈 · "+names.getOrDefault(goal.target,goal.target);
             case "BIOME" -> "到达群系 · "+place(goal.target,true);
             case "STRUCTURE" -> "访问结构 · "+place(goal.target,false);

@@ -17,6 +17,15 @@ final class QuestTimers {
             return g.realTime?millis:ticks;
         }
     }
+    // Store the start once for this attempt. Changing units or reconnecting never restarts it.
+    static void beginLimit(CompoundTag data,long now) {
+        if(!data.contains("LimitStart")) data.putLong("LimitStart",now);
+    }
+    static long remaining(CompoundTag data,NpcConfig.Goal limit,long now) {
+        if(!data.contains("LimitStart")) return 0;
+        long elapsed=Math.max(0L,now-data.getLong("LimitStart"));
+        return Math.max(0L,limit.duration()-elapsed/1000L);
+    }
     static int elapsed(CompoundTag progress,NpcConfig.Goal goal) {
         return progress.getCompound("Timers").getCompound(goal.key()).getInt("Elapsed");
     }

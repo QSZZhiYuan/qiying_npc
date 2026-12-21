@@ -8,6 +8,8 @@
   "qiying.bad_node": "Invalid dialogue node, opening or link.",
   "qiying.stale": "This configuration changed. Reopen the editor.",
   "qiying.saved": "NPC configuration saved.",
+  "qiying.timeout_retry": "Time ran out for %s. You can accept the quest again.",
+  "qiying.timeout_locked": "Time ran out for %s. You cannot accept the quest again.",
   "qiying.accepted": "Quest accepted: %s",
   "qiying.completed": "Quest completed: %s",
   "qiying.requirements": "Some objectives are incomplete.",

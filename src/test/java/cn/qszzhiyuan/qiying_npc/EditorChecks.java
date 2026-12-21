@@ -706,7 +706,149 @@ public class EditorChecks {
         reward.clean();check(reward.count==64 && reward.size()==1,"Clean empty rows and limit amount");
         System.out.println("Legacy and multiple rewards, independent counts, first removal and equipment components passed");
     }
+    private static void scopedKillChecks() {
+        var basic=NpcConfig.JSON.fromJson("{\"type\":\"KILL\",\"target\":\"minecraft:zombie\"}",NpcConfig.Goal.class);
+        basic.clean();
+        check(basic.key().equals("KILL:minecraft:zombie") && basic.killArea.equals("ANY"),"Legacy kill progress key");
+        var spot=new NpcConfig.Goal();
+        spot.killArea="POSITION"; spot.point=new NpcConfig.Point(); spot.point.x=-12.5;spot.point.z=17;spot.radius=5;
+        spot.clean();
+        check(spot.inRadius("minecraft:overworld",-9.5,68,17) && !spot.inRadius("minecraft:overworld",-9.5,68.001,17)
+            && !spot.inRadius("minecraft:the_nether",-12.5,64,17),"Inclusive spherical radius and dimension");
+        var biome=new NpcConfig.Goal();
+        biome.killArea="BIOME";biome.areaId="plains";biome.clean();
+        var village=new NpcConfig.Goal();
+        village.killArea="STRUCTURE";village.areaId="#minecraft:village";village.clean();
+        var q=new NpcConfig.Quest();q.goals.addAll(List.of(basic,spot,biome,village));
+        var cfg=NpcConfig.fresh();cfg.quests.add(q);
+        var copy=NpcConfig.parse(NpcConfig.JSON.toJson(cfg)).quests.getFirst();
+        check(copy.goals.get(1).point.x==-12.5 && copy.goals.get(2).areaId.equals("minecraft:plains")
+            && copy.goals.get(3).areaId.equals("#minecraft:village"),"Preserve kill regions and tags");
+        var book=new QuestLogic(new CompoundTag(),new CompoundTag(),java.util.UUID.randomUUID(),cfg,k->0);
+        check(book.accept(q),"Accept area quest");
+        book.advance(q,g->g==village || g==spot);
+        check(book.inspect(copy).counts().equals(List.of(0,1,0,1)),"Distinct kills of same entity in separate regions");
+        spot.radius++;
+        village.areaId="minecraft:fortress";
+        check(book.inspect(q).counts().equals(List.of(0,0,0,0)),"Changing region invalidates its own counter");
+        spot.radius--;spot.target="minecraft:skeleton";
+        check(!spot.key().equals(copy.goals.get(1).key()),"Location keys keep entity type");
+        System.out.println("Scoped kills, boundary, dimension, tags, persistence and legacy progress passed");
+    }
+    private static void deadlineChecks() {
+        var limit=new NpcConfig.Goal("LIMIT","",1);
+        limit.timeValue=999999;limit.timeUnit="HOURS";limit.clean();
+        check(limit.duration()==3599996400L && limit.retryOnTimeout,"Long hour limit");
+        limit.timeValue=1;
+        check(NpcLabels.score(limit,1,0).equals("剩余 1:00:00") && NpcLabels.score(limit,1,3599).equals("剩余 0:01"),"Countdown format");
+        limit.timeUnit="MINUTES";check(limit.duration()==60,"Minute duration");
+        var another=new NpcConfig.Goal("LIMIT","",1);
+        another.timeValue=10;
+        check(limit.key().equals(another.key()),"Reject a second limit even with a different duration");
+        for(boolean repeat:List.of(false,true)) for(boolean retry:List.of(false,true)) {
+            var cfg=NpcConfig.fresh();var q=new NpcConfig.Quest();cfg.quests.add(q);q.repeatable=repeat;
+            limit.timeValue=2;limit.timeUnit="SECONDS";limit.retryOnTimeout=retry;
+            q.goals.addAll(List.of(new NpcConfig.Goal(),new NpcConfig.Goal("ITEM","minecraft:apple",1),limit));
+            var chapter=new QuestCatalog.Chapter();q.chapter=chapter.id;
+            var catalog=new QuestCatalog();catalog.replace(List.of(q),List.of(chapter));
+            var tag=new CompoundTag();catalog.save(tag);catalog.load(tag);
+            check(catalog.get(q.id).deadline().retryOnTimeout==retry,"Retry setting persists");
+            var states=new CompoundTag();var progress=new CompoundTag();var issuers=new CompoundTag();
+            var player=new CompoundTag();player.put("QiyingQuest",states);player.put("QiyingProgress",progress);player.put("QiyingIssuers",issuers);
+            var source=java.util.UUID.randomUUID();
+            long[] now={1700000000000L};int[] consumed={0};
+            var book=new QuestLogic(states,progress,new CompoundTag(),source,cfg,k->1,()->now[0]).global(catalog,issuers,k->false);
+            var other=new QuestLogic(new CompoundTag(),new CompoundTag(),new CompoundTag(),source,cfg,k->1,()->now[0]);
+            var option=new NpcConfig.Option();option.action="ACCEPT";option.quest=q.id;
+            check(book.accept(q) && !book.accept(q) && book.offers(option).isEmpty(),"No refresh via double acceptance");
+            now[0]+=500;
+            check(other.accept(q),"Independent participant");
+            book.advance(q,g->true);
+            now[0]+=1499;
+            check(book.inspect(q).ready() && !book.expire(q) && book.inspect(q).elapsed().getLast()==1L,"One millisecond left");
+            var resumed=new QuestLogic(states.copy(),progress.copy(),new CompoundTag(),source,cfg,k->1,()->now[0]);
+            now[0]++;
+            check(!book.inspect(q).ready() && !book.complete(q,g->consumed[0]++) && !book.abandon(q)
+                && consumed[0]==0 && resumed.expire(q) && book.expire(q) && !book.expire(q),"No late hand-in, abandon or duplicate timeout");
+            check(!other.expire(q) && other.state(q)==1 && other.abandon(q) && other.canAccept(q),"Independent timers and voluntary abandon");
+            check(!book.completed(q) && book.canAccept(q)==retry && book.offers(option).isEmpty()!=retry
+                && !progress.contains(q.progressKey) && !issuers.contains(q.progressKey),"Failure does not credit completion");
+            if(!retry) {
+                check(!book.accept(q),"No retry even for a repeatable quest");
+                QuestCommands.clear(player,q);
+            } else {
+                for(int i=0;i<3;i++) {
+                    check(book.accept(q) && book.inspect(q).counts().getFirst()==0 && book.inspect(q).elapsed().getLast()==0L,"New attempt starts empty");
+                    now[0]+=2000;check(book.expire(q),"Repeat timeout");
+                }
+            }
+            check(book.accept(q),"Retry or admin reset");
+            book.advance(q,g->true);now[0]+=1999;
+            check(book.complete(q,g->consumed[0]++) && consumed[0]==1 && book.completed(q)
+                && book.canAccept(q)==repeat && book.offers(option).isEmpty()!=repeat,"Only success repeat flag controls successful run");
+            if(repeat) {
+                var replay=new QuestLogic(states,progress,new CompoundTag(),java.util.UUID.randomUUID(),cfg,k->1,()->now[0]).global(catalog,issuers,k->false);
+                check(replay.accept(q) && !replay.inspect(q).ready(),"Replay reset");
+                now[0]+=2000;
+                check(replay.expire(q) && book.canAccept(q)==retry && book.state(q)==2 && catalog.chapterDone(chapter.id,states)
+                    && QuestCatalog.issuer(issuers,q).equals(source),"Timeout preserves past completion, chapter and prior issuer");
+            } else check(!book.accept(q),"No repeat after one success");
+            catalog.replace(List.of());catalog.purge(player);
+            check(states.isEmpty() && progress.isEmpty() && issuers.isEmpty(),"Delete removes failed and completed states");
+        }
+        System.out.println("All four timeout/repeat combinations, isolated clocks, reload, resets and exact deadline passed");
+    }
+    private static void silentDialogueChecks() {
+        var id=java.util.UUID.randomUUID();
+        var cfg=NpcConfig.fresh();
+        var book=new QuestLogic(new CompoundTag(),new CompoundTag(),id,cfg,k->0);
+        var node=cfg.dialogue.getFirst();
+        check(!cfg.hasDialogue() && book.dialogue(cfg.opening,null,o->true)==null,"New NPC must be silent");
+        node.text="  \n　";
+        check(book.dialogue(cfg.opening,null,o->true)==null,"Whitespace and leave alone");
+        node.editText("你好，@p");
+        check(book.dialogue(cfg.opening,null,o->true).choices().isEmpty(),"Text-only line");
+        node.personalFavor=new NpcConfig.FavorGate();
+        check(book.dialogue(cfg.opening,null,o->true)==null,"No visible opening");
+        node.personalFavor=null;
+        node.text="";
+        node.sound="minecraft:entity.villager.yes";
+        check(book.dialogue(cfg.opening,null,o->true)!=null,"Voice-only line");
+        node.sound=""; node.motion="@bow";
+        check(book.dialogue(cfg.opening,null,o->true)!=null,"Motion-only line");
+        node.motion="";
+        var choice=new NpcConfig.Option();
+        node.options.add(choice);
+        check(book.dialogue(cfg.opening,null,o->true).choices().equals(List.of(0)),"Option-only menu");
+        check(book.dialogue(cfg.opening,null,o->false)==null,"No usable options");
+        var task=new NpcConfig.Quest();
+        var talk=new NpcConfig.Goal("TALK",id.toString(),1);
+        task.goals.add(talk); cfg.quests.add(task);
+        choice.gate=task.id; choice.when="READY";
+        check(book.accept(task) && book.dialogue(cfg.opening,null,o->true)==null,"Hidden hand-in");
+        check(book.dialogue(cfg.opening,g->g==talk,o->book.inspect(task).ready())!=null,
+            "A real conversation can unlock its own hand-in");
+        check(!book.inspect(task).ready(),"Preview must not mutate progress");
+        check(book.dialogue(cfg.opening,g->g==talk,o->false)==null && !book.inspect(task).ready(),
+            "Unavailable option must not credit the visit");
+        var blank=new NpcConfig.Node();blank.id="empty";cfg.dialogue.add(blank);
+        check(book.dialogue(blank.id,null,o->true)==null,"End on empty destination");
+        NpcEdits.deleteNode(cfg,blank); NpcEdits.deleteNode(cfg,node);
+        check(book.dialogue(cfg.opening,null,o->true)==null,"Removed last paragraph");
+        var old=NpcConfig.parse("""
+            {"opening":"start","dialogue":[{"id":"start","text":"你好，旅行者。"}]}
+            """);
+        check(old.legacyGreeting() && !old.hasDialogue(),"Unedited greeting in old world");
+        var greeting=old.dialogue.getFirst();
+        greeting.options.add(new NpcConfig.Option());
+        check(old.hasDialogue(),"Old greeting with options stays available");
+        greeting.options.clear();
+        greeting.editText("你好，旅行者。");
+        check(NpcConfig.parse(NpcConfig.JSON.toJson(old)).hasDialogue(),"Explicit greeting survives save");
+        System.out.println("Silent NPCs, hidden openings, legacy greeting, option menus and talk preview passed");
+    }
     public static void main(String[] args) throws Exception {
+        scopedKillChecks();deadlineChecks();silentDialogueChecks();
         commandChecks();rewardChecks();
         multiAcceptChecks();targetChecks();
         testGuidance();

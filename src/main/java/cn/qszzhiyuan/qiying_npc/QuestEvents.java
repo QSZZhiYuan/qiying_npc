@@ -7,6 +7,9 @@ import net.minecraft.resources.*;
 import net.minecraft.server.level.*;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
@@ -66,11 +69,15 @@ final class QuestEvents {
             var cfg=world.lookup(id);
             if(cfg==null) {pending.remove(key);continue;}
             var book=book(p,id,cfg);
-            if(!book.completed(source) || book.state(target)==1 || book.completed(target) && !target.repeatable || accept(p,book,target)) pending.remove(key);
+            if(!book.completed(source) || book.locked(target) || book.state(target)==1 || book.completed(target) && !target.repeatable || accept(p,book,target)) pending.remove(key);
         }
     }
     static boolean submit(ServerPlayer p,QuestLogic book,NpcConfig.Quest q) {
         if(p.isSpectator()) return false;
+        if(book.expire(q)) {
+            timeout(p,q);
+            return false;
+        }
         boolean replay=book.completed(q);
         boolean done=book.complete(q,g->{
             int left=g.count;
@@ -99,6 +106,10 @@ final class QuestEvents {
     static void visit(ServerPlayer p,Predicate<NpcConfig.Goal> matches) {
         active(p,(logic,q)->logic.advance(q,matches));
     }
+    static Predicate<NpcConfig.Goal> conversation(ServerPlayer p,UUID profile) {
+        String target=profile.toString();
+        return g->g.type.equals("TALK")?g.target.equals(target):g.location() && inside(p,g);
+    }
     static void craft(net.neoforged.neoforge.event.entity.player.PlayerEvent.ItemCraftedEvent event) {
         var stack=event.getCrafting();
         if(!(event.getEntity() instanceof ServerPlayer p) || stack.isEmpty()) return;
@@ -108,30 +119,54 @@ final class QuestEvents {
     static void kill(LivingDeathEvent event) {
         if(!event.isCanceled() && event.getSource().getEntity() instanceof ServerPlayer p && event.getEntity()!=p) {
             String target=BuiltInRegistries.ENTITY_TYPE.getKey(event.getEntity().getType()).toString();
-            visit(p,g->g.type.equals("KILL") && g.target.equals(target));
+            var victim=event.getEntity();
+            if(victim.level() instanceof ServerLevel level)
+                visit(p,g->g.type.equals("KILL") && g.target.equals(target)
+                    && (g.killArea.equals("ANY") || inside(level,victim,g,g.killArea,g.areaId)));
         }
     }
     static void tick(PlayerTickEvent.Post e) {
         if(e.getEntity() instanceof ServerPlayer p) {
-            if(p.isAlive() && !p.isSpectator()) {
-                boolean periodic=p.tickCount%10==0;
-                if(periodic) pending(p);
-                updateTimers(p,periodic);
-                if(periodic) {location(p);QuestBlocks.sync(p);QuestTracker.sync(p);}
+            boolean playing=p.isAlive() && !p.isSpectator();
+            boolean periodic=p.tickCount%10==0;
+            updateTimers(p,playing,periodic);
+            if(playing && periodic) {
+                pending(p);
+                location(p);
+                QuestBlocks.sync(p);
+                QuestTracker.sync(p);
             }
             QuestBlocks.tick(p);
         }
     }
-    private static void updateTimers(ServerPlayer p,boolean periodic) {
+    static void checkDeadlines(ServerPlayer p) {updateTimers(p,false,false);}
+    private static void timeout(ServerPlayer p,NpcConfig.Quest q) {
+        // Keep block interactions and pending breaks for other active quests intact.
+        QuestBlocks.sync(p);
+        QuestTracker.sync(p);
+        p.displayClientMessage(Component.translatable(q.deadline().retryOnTimeout?"qiying.timeout_retry":"qiying.timeout_locked",q.title),false);
+    }
+    private static void updateTimers(ServerPlayer p,boolean playing,boolean periodic) {
         var states=NpcNetwork.bucket(p,"QiyingQuest");
+        if(states.isEmpty()) return;
         var world=NpcWorld.of(p.server);
         QuestTimers.Now sample=null;
+        // Expiry can remove active keys. Collect only due quests, then end them after iteration.
+        List<NpcConfig.Quest> due=null;
         for(var key:states.getAllKeys()) {
             if(!QuestLogic.active(states.getInt(key))) continue;
             var q=world.tasks.byKey(key);
             if(q==null) continue;
             boolean timed=false;
-            for(var g:q.goals) if(g.stay() || periodic && g.waiting()) {timed=true;break;}
+            for(var g:q.goals) {
+                if(g.deadline()) {
+                    var data=NpcNetwork.bucket(p,"QiyingProgress").getCompound(key);
+                    if(QuestTimers.remaining(data,g,System.currentTimeMillis())==0) {
+                        if(due==null) due=new ArrayList<>();
+                        due.add(q);
+                    }
+                } else if(playing && (g.stay() || periodic && g.waiting())) timed=true;
+            }
             if(!timed) continue;
             var id=QuestCatalog.issuer(NpcNetwork.bucket(p,"QiyingIssuers"),q);
             var cfg=world.lookup(id);
@@ -139,27 +174,33 @@ final class QuestEvents {
             if(sample==null) sample=now(p);
             book(p,id,cfg).sample(q,sample,g->inside(p,g));
         }
+        if(due!=null) for(var q:due) {
+            var id=QuestCatalog.issuer(NpcNetwork.bucket(p,"QiyingIssuers"),q);
+            var cfg=world.lookup(id);
+            if(cfg!=null && book(p,id,cfg).expire(q)) timeout(p,q);
+        }
     }
     static void location(ServerPlayer p) {
         visit(p,g->g.location() && inside(p,g));
     }
     private static boolean inside(ServerPlayer p,NpcConfig.Goal g) {
-        var level=p.serverLevel(); var pos=p.blockPosition();
+        return inside(p.serverLevel(),p,g,g.type,g.target);
+    }
+    private static boolean inside(ServerLevel level,Entity entity,NpcConfig.Goal g,String type,String target) {
+        var pos=entity.blockPosition();
         if(!level.hasChunkAt(pos)) return false;
-        return switch(g.type) {
-            case "POSITION" -> g.point!=null && level.dimension().location().toString().equals(g.point.dimension)
-                && p.distanceToSqr(g.point.x,g.point.y,g.point.z)<=g.radius*g.radius;
+        return switch(type) {
+            case "POSITION" -> g.inRadius(level.dimension().location().toString(),entity.getX(),entity.getY(),entity.getZ());
             case "BIOME" -> {
-                boolean tag=g.target.startsWith("#");
-                var id=ResourceLocation.tryParse(tag?g.target.substring(1):g.target);
+                boolean tag=target.startsWith("#");
+                var id=ResourceLocation.tryParse(tag?target.substring(1):target);
                 yield id!=null && (tag?level.getBiome(pos).is(TagKey.create(Registries.BIOME,id)):level.getBiome(pos).is(id));
             }
-            case "STRUCTURE" -> structure(p,g.target);
+            case "STRUCTURE" -> structure(level,pos,target);
             default -> false;
         };
     }
-    private static boolean structure(ServerPlayer p,String target) {
-        var level=p.serverLevel(); var pos=p.blockPosition();
+    private static boolean structure(ServerLevel level,BlockPos pos,String target) {
         boolean tag=target.startsWith("#");
         var id=ResourceLocation.tryParse(tag?target.substring(1):target);
         if(id==null) return false;
@@ -190,20 +231,35 @@ final class QuestEvents {
         if(goal.type.equals("TALK")) {
             try { return UUID.fromString(target).toString().equals(target); } catch(IllegalArgumentException ex) { return false; }
         }
-        if(goal.waiting()) return goal.timeValue>0;
+        if(goal.waiting() || goal.deadline()) return goal.timeValue>0;
         if(goal.type.equals("POSITION")) return destination(p,goal.point)!=null;
         if(goal.type.equals("QUEST")) return !target.isEmpty();
+        if(goal.type.equals("KILL")) {
+            var mob=ResourceLocation.tryParse(target);
+            if(mob==null || !BuiltInRegistries.ENTITY_TYPE.containsKey(mob)) return false;
+            if(goal.killArea.equals("ANY")) return true;
+            if(goal.killPoint()) return destination(p,goal.point)!=null;
+            return validRegion(p,goal.killArea,goal.areaId);
+        }
+        if(goal.location()) return validRegion(p,goal.type,target);
         boolean tag=target.startsWith("#");
         var id=ResourceLocation.tryParse(tag?target.substring(1):target);
         if(id==null || id.getPath().isEmpty()) return false;
-        var access=p.server.registryAccess();
         return switch(goal.type) {
             case "CLICK","BREAK","PLACE" -> !tag && destination(p,goal.point)!=null
                 && BuiltInRegistries.BLOCK.getOptional(id).filter(b->!b.defaultBlockState().isAir()).isPresent()
                 && (goal.held.isEmpty() || !NpcConfig.stack(goal.held,1).isEmpty());
             case "ADVANCEMENT" -> !tag && p.server.getAdvancements().get(id)!=null;
             case "ITEM","CRAFT" -> !tag && !NpcConfig.stack(target,1).isEmpty();
-            case "KILL" -> !tag && BuiltInRegistries.ENTITY_TYPE.containsKey(id);
+            default -> false;
+        };
+    }
+    private static boolean validRegion(ServerPlayer p,String type,String target) {
+        boolean tag=target.startsWith("#");
+        var id=ResourceLocation.tryParse(tag?target.substring(1):target);
+        if(id==null || id.getPath().isEmpty()) return false;
+        var access=p.server.registryAccess();
+        return switch(type) {
             case "STRUCTURE" -> tag?access.registryOrThrow(Registries.STRUCTURE).getTag(TagKey.create(Registries.STRUCTURE,id)).isPresent()
                 :access.registryOrThrow(Registries.STRUCTURE).containsKey(id);
             case "BIOME" -> tag?access.registryOrThrow(Registries.BIOME).getTag(TagKey.create(Registries.BIOME,id)).isPresent()

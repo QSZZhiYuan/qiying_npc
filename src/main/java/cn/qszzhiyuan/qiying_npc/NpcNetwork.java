@@ -76,7 +76,7 @@ public final class NpcNetwork {
     private static final Map<ServerPlayer, Session> sessions = new WeakHashMap<>();
     public static Consumer<ToClient> client = ignored -> {};
     static void register(RegisterPayloadHandlersEvent e) {
-        var r = e.registrar("9");
+        var r = e.registrar("10");
         r.playToClient(ToClient.TYPE, ToClient.CODEC, (msg, ctx) -> client.accept(msg));
         r.playToServer(ToServer.TYPE, ToServer.CODEC, (msg, ctx) -> { if (ctx.player() instanceof ServerPlayer p) receive(p,msg); });
     }
@@ -100,11 +100,17 @@ public final class NpcNetwork {
         for(var q:c.quests) describe(world,q,names);
         return NpcConfig.JSON.toJson(new Editor(npc.getUUID(),npc.profile(),world.revision(npc),world.tasks.revision,NpcActions.mayConfigureConsole(p),c,names,world.tasks.chapters(),world.tasks.categories()));
     }
-    static void start(ServerPlayer p, CustomNpc npc) {
-        if (!npc.visibleTo(p) || !npc.isAlive() || npc.isHostile(p)) { notify(p,"qiying.hostile"); return; }
-        QuestEvents.visit(p,g->g.type.equals("TALK") && g.target.equals(npc.profile().toString()));
-        QuestEvents.location(p);
-        show(p,npc,npc.config.opening);
+    static InteractionResult start(ServerPlayer p, CustomNpc npc) {
+        if(!npc.visibleTo(p) || !npc.isAlive() || p.isSpectator() || !npc.config.hasDialogue()) return InteractionResult.PASS;
+        var logic=QuestEvents.book(p,npc.profile(),npc.config);
+        QuestEvents.checkDeadlines(p);
+        var visit=QuestEvents.conversation(p,npc.profile());
+        var opening=logic.dialogue(npc.config.opening,visit,o->available(p,npc,logic,o));
+        if(opening==null) return InteractionResult.PASS;
+        if(npc.isHostile(p)) {notify(p,"qiying.hostile");return InteractionResult.FAIL;}
+        QuestEvents.visit(p,visit);
+        present(p,npc,logic,opening);
+        return InteractionResult.SUCCESS;
     }
     static void send(ServerPlayer p, String kind, CustomNpc npc, Object data) {
         String json = NpcConfig.JSON.toJson(data);
@@ -190,6 +196,9 @@ public final class NpcNetwork {
         if(msg.kind.startsWith("copy")) {CopyTool.receive(p,msg);return;}
         if(msg.kind.equals("guide")) {GuideTool.receive(p,msg);return;}
         if (msg.kind.equals("input")) {QuestBlocks.input(p,msg);return;}
+        switch(msg.kind) {
+            case "journal","journalTick","track","abandon","claim","option" -> QuestEvents.checkDeadlines(p);
+        }
         if (msg.kind.equals("journal") || msg.kind.equals("journalTick")) {
             journal(p,msg.number==2,msg.entity,msg.data,"",msg.kind);return;
         }
@@ -359,16 +368,21 @@ public final class NpcNetwork {
     }
     private static void show(ServerPlayer p, CustomNpc npc, String id) {
         var logic=QuestEvents.book(p,npc.profile(),npc.config);
-        var n=logic.resolve(id);
-        if(n!=null) play(npc,n.motion);
-        var choices=logic.choices(n).stream().filter(i->available(p,npc,logic,n.options.get(i))).toList();
+        var next=logic.dialogue(id,null,o->available(p,npc,logic,o));
+        if(next==null) {send(p,"close",npc,"");return;}
+        present(p,npc,logic,next);
+    }
+    private static void present(ServerPlayer p,CustomNpc npc,QuestLogic logic,QuestLogic.Dialogue dialogue) {
+        var n=dialogue.node();
+        var choices=dialogue.choices();
+        play(npc,n.motion);
         int token = p.getRandom().nextInt();
-        sessions.put(p,new Session(npc.getUUID(),npc.revision,NpcWorld.of(p.server).tasks.revision,n==null?"":n.id,token,p.serverLevel().getGameTime()+20*600,choices));
+        sessions.put(p,new Session(npc.getUUID(),npc.revision,NpcWorld.of(p.server).tasks.revision,n.id,token,p.serverLevel().getGameTime()+20*600,choices));
         npc.beginTalk(p);
         String playerName=p.getGameProfile().getName();
-        send(p,"scene",npc,new Scene(npc.getUUID(),npc.config.name,npc.config.title,n == null ? "…" : NpcText.dialogue(n.text,playerName),token,
+        send(p,"scene",npc,new Scene(npc.getUUID(),npc.config.name,npc.config.title,NpcText.dialogue(n.text,playerName),token,
             choices.stream().map(i->NpcText.dialogue(n.options.get(i).label,playerName)).toList(),choices.isEmpty() || n.leave,
-            Component.translatable("qiying.reputation",logic.personalFavor(),logic.factionFavor()).getString(),n==null?"":n.sound,npc.config.facePlayer));
+            Component.translatable("qiying.reputation",logic.personalFavor(),logic.factionFavor()).getString(),n.sound,npc.config.facePlayer));
     }
     static void play(CustomNpc npc,String motions) {
         if(motions.isBlank() || npc.isRouteSource()) return;
@@ -416,7 +430,8 @@ public final class NpcNetwork {
         String filter=world.tasks.filter(requestedFilter);
         List<JournalEntry> all=new ArrayList<>();
         for(String key:new TreeSet<>(states.getAllKeys())) {
-            if(done?states.getInt(key)!=2:!QuestLogic.active(states.getInt(key))) continue;
+            int raw=states.getInt(key);
+            if(done?(!QuestLogic.completed(raw) || QuestLogic.active(raw)):!QuestLogic.active(raw)) continue;
             var q=world.tasks.byKey(key); if(q==null || !filter.equals(QuestCatalog.ALL) && !filter.equals(q.chapter)) continue;
             UUID id=QuestCatalog.issuer(bucket(p,"QiyingIssuers"),q);
             var c=world.lookup(id); if(c==null) continue;

@@ -57,6 +57,10 @@ final class QuestBlocks {
                     :new Mark(pos.asLong(),"","","",0,false));
             }
         });
+        var press=presses.get(p);
+        if(press!=null && (!press.dim.equals(dim) || marks.stream().noneMatch(m->m.pos==press.pos.asLong()
+            && m.button.equals(press.button) && m.target.equals(press.block) && (m.held.isEmpty() || m.held.equals(press.item)))))
+            presses.remove(p);
         var current=new Markers(dim,List.copyOf(marks));
         if(!current.equals(last.put(p,current))) {
             NpcNetwork.chunks(NpcConfig.JSON.toJson(current),150000,part->
