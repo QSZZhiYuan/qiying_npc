@@ -38,6 +38,26 @@ public final class NpcConfig {
     public double health = 20, damage = 3, speed = 0.25, range = 2.4, attacks = 1;
     public int cooldown = 30;
     public String head = "", chest = "", legs = "", feet = "", main = "", off = "";
+    // Keep the default pose absent so existing profiles near the JSON limit do not grow.
+    private HandPose mainPose, offPose;
+    public record HandPose(float x, float y, float z, float rx, float ry, float rz) {
+        static final HandPose ZERO = new HandPose(0,0,0,0,0,0);
+        static final int OFFSET_LIMIT = 64, ANGLE_LIMIT = 360;
+        public HandPose {
+            x=limit(x,OFFSET_LIMIT); y=limit(y,OFFSET_LIMIT); z=limit(z,OFFSET_LIMIT);
+            rx=limit(rx,ANGLE_LIMIT); ry=limit(ry,ANGLE_LIMIT); rz=limit(rz,ANGLE_LIMIT);
+        }
+        private static float limit(float value,int max) {
+            return Float.isFinite(value) && value!=0 ? Math.clamp(value,-max,max) : 0;
+        }
+        static HandPose orDefault(HandPose pose) { return pose==null ? ZERO : pose; }
+    }
+    HandPose handPose(boolean offhand) { return HandPose.orDefault(offhand ? offPose : mainPose); }
+    void handPose(boolean offhand,HandPose pose) {
+        if(HandPose.ZERO.equals(pose)) pose=null;
+        if(offhand) offPose=pose;
+        else mainPose=pose;
+    }
     public boolean drops = true;
     public int deathXp = 0, lootRolls = 1;
     public List<Loot> loot = new ArrayList<>();
@@ -424,7 +444,9 @@ public final class NpcConfig {
             item=""; goals=list(goals,12,Goal::clean);
             if (reward == null) reward = new Reward(); reward.clean(); }
     }
-    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String ride, String name, String title, double offset, float scale) {}
+    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String ride, String name, String title, double offset, float scale, HandPose mainPose, HandPose offPose) {
+        HandPose handPose(boolean offhand) { return HandPose.orDefault(offhand ? offPose : mainPose); }
+    }
     String attackClip() {
         if(attack!=null) return attack;
         if("steve".equals(appearance)) return "animation.steve.attack";
@@ -437,7 +459,7 @@ public final class NpcConfig {
         return NpcPreset.find(geometry)!=null?"sit":"";
     }
     public Visual visual() { return visual(idle); }
-    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, ridingClip(), hideName ? "" : name, hideTitle ? "" : title, nameOffset,(float)bound(modelScale,1,.1,20)); }
+    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, ridingClip(), hideName ? "" : name, hideTitle ? "" : title, nameOffset,(float)bound(modelScale,1,.1,20),mainPose,offPose); }
     static List<String> sequence(String group) {
         return java.util.Arrays.stream(text(group,1290).split("[,，]")) .map(String::trim).filter(s -> !s.isEmpty()).limit(8).map(s -> text(s,160)).toList();
     }

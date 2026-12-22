@@ -1,8 +1,10 @@
 package cn.qszzhiyuan.qiying_npc;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -14,11 +16,9 @@ import net.neoforged.bus.api.SubscribeEvent;
 import software.bernie.geckolib.cache.GeckoLibCache;
 import software.bernie.geckolib.model.GeoModel;
 import software.bernie.geckolib.renderer.GeoEntityRenderer;
-import software.bernie.geckolib.renderer.layer.BlockAndItemGeoLayer;
 import software.bernie.geckolib.renderer.layer.ItemArmorGeoLayer;
 import software.bernie.geckolib.cache.object.GeoBone;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.ItemDisplayContext;
 
 import java.util.List;
 import java.util.WeakHashMap;
@@ -215,14 +215,7 @@ public final class NpcClient {
                 var id = animation(n.visual()); var clips = id == null ? null : GeckoLibCache.getBakedAnimations().get(id);
                 return clips != null && clips.animations().containsKey(motion);
             };
-            addRenderLayer(new BlockAndItemGeoLayer<CustomNpc>(this) {
-                @Override protected ItemStack getStackForBone(GeoBone bone, CustomNpc npc) {
-                    return switch (bone.getName()) { case "right_hand", "hand_right" -> npc.getMainHandItem(); case "left_hand", "hand_left" -> npc.getOffhandItem(); default -> null; };
-                }
-                @Override protected ItemDisplayContext getTransformTypeForStack(GeoBone bone, ItemStack stack, CustomNpc npc) {
-                    return bone.getName().contains("left") ? ItemDisplayContext.THIRD_PERSON_LEFT_HAND : ItemDisplayContext.THIRD_PERSON_RIGHT_HAND;
-                }
-            });
+            addRenderLayer(new NpcHands(this,ctx.getItemInHandRenderer()));
             addRenderLayer(new ItemArmorGeoLayer<CustomNpc>(this) {
                 @Override protected EquipmentSlot getEquipmentSlotForBone(GeoBone b, ItemStack s, CustomNpc n) {
                     return switch (b.getName()) { case "head" -> EquipmentSlot.HEAD; case "body", "left_arm", "right_arm" -> EquipmentSlot.CHEST; case "left_leg", "right_leg" -> EquipmentSlot.LEGS; case "left_boot", "right_boot" -> EquipmentSlot.FEET; default -> null; };
@@ -232,6 +225,19 @@ public final class NpcClient {
                     return switch (b.getName()) { case "head" -> m.head; case "body" -> m.body; case "left_arm" -> m.leftArm; case "right_arm" -> m.rightArm; case "left_leg", "left_boot" -> m.leftLeg; case "right_leg", "right_boot" -> m.rightLeg; default -> null; };
                 }
             });
+        }
+        @Override public void renderRecursively(PoseStack pose,CustomNpc npc,GeoBone bone,RenderType type,
+                MultiBufferSource buffers,VertexConsumer vertices,boolean reRender,float tick,int light,int overlay,int color) {
+            if(NpcHands.replacesProp(npc,bone)) return;
+            float pitch=bone.getRotX();
+            boolean holding=NpcHands.steveArm(npc,bone);
+            // The baked skeleton is shared by all NPCs. Keep this pose local to the arm subtree.
+            if(holding) bone.setRotX(pitch*.5f+(float)Math.PI/10);
+            try {
+                super.renderRecursively(pose,npc,bone,type,buffers,vertices,reRender,tick,light,overlay,color);
+            } finally {
+                if(holding) bone.setRotX(pitch);
+            }
         }
         private final WeakHashMap<CustomNpc,EntityType<?>> failed = new WeakHashMap<>();
         @Override public boolean shouldRender(CustomNpc npc,net.minecraft.client.renderer.culling.Frustum frustum,double x,double y,double z) {
@@ -378,7 +384,7 @@ public final class NpcClient {
                     for (var s : List.of(EquipmentSlot.HEAD,EquipmentSlot.CHEST,EquipmentSlot.LEGS,EquipmentSlot.FEET,EquipmentSlot.MAINHAND,EquipmentSlot.OFFHAND)) {
                         var stack = npc.getItemBySlot(s); if (!ItemStack.matches(stack,actor.getItemBySlot(s))) actor.setItemSlot(s,stack.copy());
                     }
-                    Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(actor).render(actor,yaw,tick,pose,buffers,light);
+                    NpcHands.renderActor(actor,npc.visual(),yaw,tick,pose,buffers,light);
                     return actor.getBbHeight();
                 }
             }

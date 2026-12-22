@@ -81,14 +81,14 @@
           "name": "right_arm",
           "parent": "root",
           "pivot": [
-            6,
+            -5,
             22,
             0
           ],
           "cubes": [
             {
               "origin": [
-                4,
+                -8,
                 12,
                 -2
               ],
@@ -108,23 +108,23 @@
           "name": "right_hand",
           "parent": "right_arm",
           "pivot": [
-            6,
-            13,
-            0
+            -6,
+            12,
+            -2
           ]
         },
         {
           "name": "left_arm",
           "parent": "root",
           "pivot": [
-            -6,
+            5,
             22,
             0
           ],
           "cubes": [
             {
               "origin": [
-                -8,
+                4,
                 12,
                 -2
               ],
@@ -144,23 +144,23 @@
           "name": "left_hand",
           "parent": "left_arm",
           "pivot": [
-            -6,
-            13,
-            0
+            6,
+            12,
+            -2
           ]
         },
         {
           "name": "right_leg",
           "parent": "root",
           "pivot": [
-            2,
+            -2,
             12,
             0
           ],
           "cubes": [
             {
               "origin": [
-                0,
+                -4,
                 0,
                 -2
               ],
@@ -180,14 +180,14 @@
           "name": "right_boot",
           "parent": "right_leg",
           "pivot": [
-            2,
+            -2,
             0,
             0
           ],
           "cubes": [
             {
               "origin": [
-                0,
+                -4,
                 0,
                 -2
               ],
@@ -208,14 +208,14 @@
           "name": "left_leg",
           "parent": "root",
           "pivot": [
-            -2,
+            2,
             12,
             0
           ],
           "cubes": [
             {
               "origin": [
-                -4,
+                0,
                 0,
                 -2
               ],
@@ -235,14 +235,14 @@
           "name": "left_boot",
           "parent": "left_leg",
           "pivot": [
-            -2,
+            2,
             0,
             0
           ],
           "cubes": [
             {
               "origin": [
-                -4,
+                0,
                 0,
                 -2
               ],

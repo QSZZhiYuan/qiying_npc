@@ -847,7 +847,45 @@ public class EditorChecks {
         check(NpcConfig.parse(NpcConfig.JSON.toJson(old)).hasDialogue(),"Explicit greeting survives save");
         System.out.println("Silent NPCs, hidden openings, legacy greeting, option menus and talk preview passed");
     }
+    private static void handChecks() throws Exception {
+        var c=NpcConfig.parse("{\"main\":\"minecraft:diamond_sword\",\"off\":\"minecraft:shield\"}");
+        var zero=NpcConfig.HandPose.ZERO;
+        check(c.handPose(false).equals(zero) && c.visual().handPose(true).equals(zero),"Legacy grip defaults");
+        var main=new NpcConfig.HandPose(2.5f,1,-2,-30,10,2);
+        var off=new NpcConfig.HandPose(-1,-1.25f,2,45,-40,5);
+        c.handPose(false,main);c.handPose(true,off);
+        var copy=NpcConfig.parse(NpcConfig.JSON.toJson(c));
+        var view=NpcConfig.JSON.fromJson(NpcConfig.JSON.toJson(copy.visual("walk")),NpcConfig.Visual.class);
+        check(view.handPose(false).equals(main) && view.handPose(true).equals(off),"Hand transforms on route and visual sync");
+        copy.handPose(true,zero);
+        check(copy.handPose(true).equals(zero) && copy.handPose(false).equals(main) && copy.off.equals(c.off)
+            && !NpcConfig.JSON.toJson(copy).contains("offPose"),"Independent hand reset");
+        check(new NpcConfig.HandPose(Float.NaN,999,-999,Float.POSITIVE_INFINITY,361,-500)
+            .equals(new NpcConfig.HandPose(0,64,-64,0,360,-360)),"Grip limits");
+        try(var reader=new InputStreamReader(resource(QiyingNpc.MOD_ID+":geo/steve.geo.json"),StandardCharsets.UTF_8)) {
+            var model=KeyFramesAdapter.GEO_GSON.fromJson(reader,Model.class);
+            var baked=new BakedModelFactory.Builtin().constructGeoModel(GeometryTree.fromModel(model));
+            for(boolean left:new boolean[]{false,true}) {
+                String side=left?"left":"right";
+                int sign=left?-1:1;
+                var hand=baked.getBone(side+"_hand").orElseThrow();
+                var arm=baked.getBone(side+"_arm").orElseThrow();
+                check(hand.getParent()==arm && arm.getPivotX()==sign*5 && arm.getPivotY()==22,"Player shoulder "+side);
+                // Compare the baked grip to vanilla ItemInHandLayer, including a moving arm.
+                for(float pitch:new float[]{0,.314f,1.54f}) {
+                    var player=new org.joml.Matrix4f().scale(-1,-1,1).translate(-sign*5,2-24,0)
+                        .rotateX(-pitch).rotateX((float)-Math.PI/2).rotateY((float)Math.PI).translate(sign,2,-10);
+                    var npc=new org.joml.Matrix4f().translate(arm.getPivotX(),arm.getPivotY(),0).rotateX(pitch)
+                        .translate(hand.getPivotX()-arm.getPivotX(),hand.getPivotY()-arm.getPivotY(),hand.getPivotZ())
+                        .rotateX((float)-Math.PI/2);
+                    check(player.equals(npc,.00001f),"Player grip "+side+" pitch "+pitch);
+                }
+            }
+        }
+        System.out.println("Hand settings, independent reset and vanilla player grip alignment passed");
+    }
     public static void main(String[] args) throws Exception {
+        handChecks();
         scopedKillChecks();deadlineChecks();silentDialogueChecks();
         commandChecks();rewardChecks();
         multiAcceptChecks();targetChecks();

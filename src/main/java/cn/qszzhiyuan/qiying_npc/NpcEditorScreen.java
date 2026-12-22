@@ -35,6 +35,8 @@ final class NpcEditorScreen extends Screen {
     private String picker = "", status = "", previewMotion = "";
     private CustomNpc dummy;
     private boolean rebuilding, saving;
+    private boolean editingHands,offhand,draggingHands;
+    private float handYaw,handPitch,handZoom=1;
     private NpcConfig fitting;
     private String candidate="";
     private long clickAt;
@@ -47,7 +49,7 @@ final class NpcEditorScreen extends Screen {
     private net.minecraft.client.resources.sounds.SimpleSoundInstance audition;
     private final Map<String,String> npcNames=new HashMap<>();
     private final Map<String,String> pickerLocations=new HashMap<>();
-    private boolean subpage() { return commands || questDisplay || editingStats || openingRules || condition!=null || goalEdit!=null || effects!=null || dialogueSettings || rewardEdit!=null; }
+    private boolean subpage() { return editingHands || commands || questDisplay || editingStats || openingRules || condition!=null || goalEdit!=null || effects!=null || dialogueSettings || rewardEdit!=null; }
     private void resetPicker() {
         stopAudio(); itemSelection=null; backpack=null; fitting=null; candidate=""; picker=""; clickAt=0; filter=""; dummy=null;
     }
@@ -91,7 +93,7 @@ final class NpcEditorScreen extends Screen {
         var names = TABS.length;
         for (int i = 0; i < names; i++) {
             int idx = i, l = x + i*w/names, r = x + (i+1)*w/names;
-            button(l+1,y+16,r-l-2,19,(tab==i ? "◆ " : "") + TABS[i], () -> nav(() -> { tab=idx; questDisplay=managingChapters=editingStats=openingRules=choosingType=false; resetPicker(); dialogueSettings=false;rewardEdit=null;trade=-1;condition=null;effects=null;commands=false;goalEdit=null; }));
+            button(l+1,y+16,r-l-2,19,(tab==i ? "◆ " : "") + TABS[i], () -> nav(() -> { tab=idx; editingHands=questDisplay=managingChapters=editingStats=openingRules=choosingType=false; resetPicker(); dialogueSettings=false;rewardEdit=null;trade=-1;condition=null;effects=null;commands=false;goalEdit=null; }));
         }
         boolean preview = (tab == 0 || tab == 1 && !editingStats) && w >= 300 && picker.isEmpty();
         formW = preview ? w - Math.min(145,w/3) : w;
@@ -109,6 +111,7 @@ final class NpcEditorScreen extends Screen {
         }
         if (picker.equals("preset")) { presetGallery(); return; }
         if (!picker.isEmpty()) { picker(); return; }
+        if(editingHands) {handEditor();return;}
         if(commands) {commandEditor();return;}
         if (tab == 3 && !subpage()) { dialogueWorkspace(); return; }
         if(managingChapters) {chapterWorkspace();return;}
@@ -362,14 +365,126 @@ final class NpcEditorScreen extends Screen {
         inventoryField("胸部装备",()->c.chest,v->c.chest=v,null);
         inventoryField("腿部装备",()->c.legs,v->c.legs=v,null);
         inventoryField("脚部装备",()->c.feet,v->c.feet=v,null);
-        inventoryField("主手物品",()->c.main,v->c.main=v,null);
-        inventoryField("副手物品",()->c.off,v->c.off=v,null);
+        handItem(false);
+        handItem(true);
         flag("掉落表开关",() -> c.drops,v -> c.drops=v); num("掉落经验",() -> c.deathXp,v -> c.deathXp=v); num("加权抽取次数",() -> c.lootRolls,v -> c.lootRolls=v);
         if (c.loot.size()<24) act("＋ 添加掉落项",() -> nav(() -> { c.loot.add(new NpcConfig.Loot()); loot=c.loot.size()-1; change(); }));
         for (int i=0;i<c.loot.size();i++) {
             int idx=i; var item=c.loot.get(i);
             act("编辑掉落 · "+itemLabel(item.item)+" × "+item.count,() -> nav(() -> loot=idx));
         }
+    }
+    private void handItem(boolean left) {
+        row("",(p,yy)->{
+            int label=Math.min(101,p[1]/3);
+            button(p[0],yy,label,18,left?"副手姿势":"主手姿势",()->showHand(left))
+                .setTooltip(Tooltip.create(Component.literal("调整手持物品的 XYZ 偏移和旋转角度")));
+            itemField(p[0]+label+3,yy,p[1]-label-3,left?"副手物品":"主手物品",
+                ()->left?c.off:c.main,value->{if(left)c.off=value;else c.main=value;},null,false,false);
+        });
+    }
+    private void showHand(boolean secondary) {
+        editingHands=true;offhand=secondary;
+        handYaw=secondary?40:-40;
+        handPitch=0;handZoom=1;
+        relayout();
+    }
+    private void handEditor() {
+        draggingHands=false;
+        int top=y+37,bottom=height-32;
+        formW=w-Math.clamp(w*2/5,96,Math.max(96,w-202));
+        int left=x+8,inner=formW-14,half=(inner-4)/2;
+        int step=Math.clamp((bottom-top-10)/7,19,26);
+        addRenderableOnly((g,mx,my,t)->RpgUi.panel(g,x+3,top,formW-1,bottom-top));
+        int row=top+5;
+        for(int i=0;i<2;i++) {
+            boolean secondary=i==1;
+            button(left+i*(half+4),row,half,18,(offhand==secondary?"◆ ":"")+(secondary?"副手":"主手"),
+                ()->showHand(secondary));
+        }
+        row+=step;
+        itemField(left,row,inner,offhand?"副手物品":"主手物品",()->offhand?c.off:c.main,
+            value->{if(offhand)c.off=value;else c.main=value;},null,false,false);
+        row+=step;
+        int header=row+(step-9)/2;
+        addRenderableOnly((g,mx,my,t)->{
+            RpgUi.center(g,"偏移（像素）",left+half/2,header,GOLD);
+            RpgUi.center(g,"旋转（度）",left+half+4+half/2,header,GOLD);
+        });
+        var grip=c.handPose(offhand);
+        float[] values={grip.x(),grip.y(),grip.z(),grip.rx(),grip.ry(),grip.rz()};
+        for(int i=0;i<6;i++) handAxis(left+(i/3)*(half+4),row+(i%3+1)*step,half,values,i);
+        row+=4*step;
+        button(left,row,half,18,"还原本手",()->{
+            c.handPose(offhand,null);change();relayout();
+        }).setTooltip(Tooltip.create(Component.literal("只将当前手的偏移和角度归零，保留物品")));
+        button(left+half+4,row,half,18,"正面视角",()->{handYaw=handPitch=0;handZoom=1;});
+        if(bottom-row>=38) workspaceLabel(left,row+24,inner>=235?"正方向  X 向右   Y 向上   Z 向前  ·  16 像素/格":"正方向  X 向右   Y 向上   Z 向前");
+        if(bottom-row>=54) workspaceLabel(left,row+40,"按住 Shift 点击加减可微调");
+        handPreview(x+formW+5,x+w-2,top,bottom);
+    }
+    private void handAxis(int left,int top,int width,float[] values,int i) {
+        boolean angle=i>=3;
+        String axis="XYZ".substring(i%3,i%3+1);
+        int limit=angle?NpcConfig.HandPose.ANGLE_LIMIT:NpcConfig.HandPose.OFFSET_LIMIT;
+        int bw=width<110?14:18;
+        int boxWidth=width-17-2*bw;
+        workspaceLabel(left+1,top+5,axis);
+        var box=workspaceField(left+14+bw,top,boxWidth,(angle?"旋转":"偏移")+axis,()->handNumber(values[i]),s->{
+            values[i]=s.isEmpty() || s.equals("-") || s.equals(".") || s.equals("-.") ? 0 : Float.parseFloat(s);
+            c.handPose(offhand,new NpcConfig.HandPose(values[0],values[1],values[2],values[3],values[4],values[5]));
+        },10);
+        box.setFilter(s->s.matches("-?\\d{0,3}(\\.\\d{0,5})?") && (s.length()<=1 || s.equals("-.") || Math.abs(Float.parseFloat(s))<=limit));
+        String hint=angle?"旋转角度（度）":"偏移（像素） · 正值向"+("右上前".charAt(i));
+        box.setTooltip(Tooltip.create(Component.literal(axis+" 轴"+hint+"，范围 ±"+limit)));
+        box.setTooltipDelay(java.time.Duration.ofMillis(850));
+        for(int sign:new int[]{-1,1}) {
+            int pos=sign<0?left+12:left+width-bw-1;
+            button(pos,top,bw,18,sign<0?"-":"+",()->{
+                float delta=angle?(hasShiftDown()?1:5):(hasShiftDown()?.1f:1);
+                float value=Math.clamp(values[i]+sign*delta,-limit,limit);
+                box.setValue(handNumber(value));
+            }).setTooltip(Tooltip.create(Component.literal(angle?"每次 5°，按住 Shift 调 1°":"每次 1 像素，按住 Shift 调 0.1 像素")));
+        }
+    }
+    private static String handNumber(float value) {
+        return new java.math.BigDecimal(Float.toString(value)).setScale(5,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+    }
+    private void handPreview(int l,int r,int top,int bottom) {
+        var size=VisualAssets.size(c.visual());
+        addRenderableOnly(new net.minecraft.client.gui.components.Renderable() {
+            private NpcConfig.HandPose previous;
+            private String item,name;
+            @Override public void render(GuiGraphics g,int mx,int my,float t) {
+                if(dummy==null) dummy=QiyingNpc.NPC.get().create(minecraft.level);
+                if(dummy==null) return;
+                String current=offhand?c.off:c.main;
+                if(!current.equals(item) || !c.handPose(offhand).equals(previous)) {
+                    previous=c.handPose(offhand);
+                    item=current;
+                    name=itemLabel(item);
+                    dummy.preview(c);
+                    dummy.previewAnimation="";
+                }
+                RpgUi.panel(g,l,top,r-l,bottom-top);
+                RpgUi.center(g,font.plainSubstrByWidth(name,r-l-10),(l+r)/2,top+7,GOLD);
+                int scale=(int)(handZoom*Math.min((r-l-12)/Math.max(1.95f,size.width()),(bottom-top-49)/Math.max(.5f,size.height())));
+                g.pose().pushPose();
+                g.pose().translate(0,0,200);
+                dummy.yBodyRotO=dummy.yBodyRot=dummy.yHeadRot=dummy.yHeadRotO=180+handYaw;
+                dummy.setYRot(180+handYaw);
+                var tilt=com.mojang.math.Axis.XP.rotationDegrees(handPitch);
+                g.enableScissor(l+2,top+18,r-2,bottom-17);
+                InventoryScreen.renderEntityInInventory(g,(l+r)/2f,(top+bottom)/2f,Math.max(1,scale),
+                    new org.joml.Vector3f(0,size.height()/2,0),com.mojang.math.Axis.ZP.rotationDegrees(180).mul(tilt),tilt,dummy);
+                g.disableScissor();
+                g.pose().popPose();
+                RpgUi.center(g,r-l<116?"拖动 · 缩放":"拖动旋转 · 滚轮缩放",(l+r)/2,bottom-13,RpgUi.MINT);
+            }
+        });
+    }
+    private boolean overHandPreview(double mx,double my) {
+        return editingHands && picker.isEmpty() && confirm==null && mx>=x+formW+5 && mx<x+w-2 && my>=y+37 && my<height-32;
     }
     private String itemLabel(String value) {
         if(value.isBlank()) return "未选择";
@@ -426,6 +541,7 @@ final class NpcEditorScreen extends Screen {
         if(confirm!=null) {confirm=null;relayout();return;}
         if(renameDraft!=null) {renameDraft=null;relayout();return;}
         if(!picker.isEmpty()) {if(audioPicker() || multiOffer()!=null)status=dirty?"有未保存的改动":"";resetPicker();relayout();return;}
+        if(editingHands) {editingHands=draggingHands=false;dummy=null;relayout();return;}
         if(questDisplay || choosingType || editingStats || openingRules) {questDisplay=choosingType=editingStats=openingRules=false;page=0;relayout();return;}
         if(managingChapters) {managingChapters=false;relayout();return;}
         if(commands) { commands=false; relayout(); return; }
@@ -1600,6 +1716,7 @@ final class NpcEditorScreen extends Screen {
     private int pickPer() { return Math.max(1,(height-y-94)/16); }
     @Override public boolean mouseClicked(double mx,double my,int b) {
         if(saving) return true;
+        if(b==0 && overHandPreview(mx,my)) {draggingHands=true;setFocused(null);return true;}
         if (backpack==null && confirm==null && !picker.isEmpty() && !picker.equals("preset") && b==0 && mx>=x+5 && mx<listRight() && my>=y+62 && my<y+62+pickPer()*16) {
             var list=matches(pickerValues); int i=Math.min(pickPage,Math.max(0,(list.size()-1)/pickPer()))*pickPer()+(int)(my-y-62)/16;
             if(i<list.size()) {
@@ -1697,8 +1814,24 @@ final class NpcEditorScreen extends Screen {
         }
         return super.mouseClicked(mx,my,b);
     }
+    @Override public boolean mouseDragged(double mx,double my,int button,double dx,double dy) {
+        if(draggingHands && button==0) {
+            handYaw=(handYaw-(float)dx*1.5f)%360;
+            handPitch=Math.clamp(handPitch+(float)dy*.7f,-55,55);
+            return true;
+        }
+        return super.mouseDragged(mx,my,button,dx,dy);
+    }
+    @Override public boolean mouseReleased(double mx,double my,int button) {
+        if(button==0 && draggingHands) {draggingHands=false;return true;}
+        return super.mouseReleased(mx,my,button);
+    }
     @Override public boolean mouseScrolled(double mx,double my,double dx,double dy) {
         if(backpack!=null || confirm!=null || renameDraft!=null || picker.equals("preset")) return false;
+        if(editingHands && picker.isEmpty()) {
+            if(overHandPreview(mx,my)) handZoom=Math.clamp(handZoom+(float)dy*.15f,.3f,3);
+            return true;
+        }
         if(longText!=null && longText.isMouseOver(mx,my)) return longText.mouseScrolled(mx,my,dx,dy);
         if(dy!=0 && mx>=x && mx<=x+w && my>y+35 && my<height-28) {
             int dir=dy>0?-1:1;
@@ -1819,7 +1952,7 @@ final class NpcEditorScreen extends Screen {
         g.fill(x+3,height-30,x+w-3,height-29,RpgUi.EDGE);
         int from=x+(picker.isEmpty()?88:52), until=x+w-161;
         if(renameDraft!=null || confirm!=null || tab==3 || tab==4) from=x+(picker.isEmpty()?5:52);
-        if(subpage() && picker.isEmpty()) from=x+88;
+        if(subpage() && picker.isEmpty()) from=x+(editingHands?6:88);
         if(renameDraft!=null || confirm!=null) until=x+w-8;
         if(until>from) {
             g.drawString(font,font.plainSubstrByWidth(status,until-from),from,height-20,saving?GOLD:dirty?0xff91251d:RpgUi.MINT,false);
