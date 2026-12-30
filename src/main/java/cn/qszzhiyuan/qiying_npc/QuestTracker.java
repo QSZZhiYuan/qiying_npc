@@ -19,14 +19,14 @@ final class QuestTracker {
     }
     static void accept(ServerPlayer p,List<NpcConfig.Quest> accepted) {
         track(p,accepted.getLast());
-        for(var q:accepted) if(q.startPlaque) plaque(p,"接取任务",q.title);
+        for(var q:accepted) if(q.startPlaque) plaque(p,"accept",q.title);
     }
     static void complete(ServerPlayer p,NpcConfig.Quest q,boolean replay) {
         sync(p);
-        if(q.finishPlaque) plaque(p,"完成任务",q.title);
+        if(q.finishPlaque) plaque(p,"finish",q.title);
         var catalog=NpcWorld.of(p.server).tasks;
         var ch=catalog.chapter(q.chapter);
-        if(!replay && ch!=null && ch.plaque && catalog.chapterDone(ch.id,NpcNetwork.bucket(p,"QiyingQuest"))) plaque(p,"章节完成",ch.title);
+        if(!replay && ch!=null && ch.plaque && catalog.chapterDone(ch.id,NpcNetwork.bucket(p,"QiyingQuest"))) plaque(p,"chapter",ch.title);
     }
     private static void plaque(ServerPlayer p,String event,String title) {
         PacketDistributor.sendToPlayer(p,new NpcNetwork.ToClient("plaque",0,NpcConfig.JSON.toJson(new Plaque(event,title))));
@@ -55,8 +55,8 @@ final class QuestTracker {
         var ch=world.tasks.chapter(q.chapter);
         var names=new HashMap<String,String>();
         NpcNetwork.describe(world,q,names,p);
-        var board=new Board(ch==null?"未分章":ch.title,q.title,world.tasks.marker(q),q.goals,snapshot.counts(),snapshot.elapsed(),names,snapshot.ready(),
-            !q.recipient.isEmpty()?names.getOrDefault(q.recipient,"指定 NPC"):q.npcOnly?"NPC":"任务日志");
+        var board=new Board(ch==null?"":ch.title,q.title,world.tasks.marker(q),q.goals,snapshot.counts(),snapshot.elapsed(),names,snapshot.ready(),
+            !q.recipient.isEmpty()?names.getOrDefault(q.recipient,"NPC"):q.npcOnly?"NPC":"");
         if(!board.equals(last.put(p,board))) PacketDistributor.sendToPlayer(p,new NpcNetwork.ToClient("tracking",0,NpcConfig.JSON.toJson(board)));
     }
 }

@@ -17,7 +17,20 @@ repositories {
         content { includeGroup 'maven.modrinth' }
     }
 }
-dependencies { implementation 'maven.modrinth:geckolib:k7D9pAsm' }
+// Compile against the optional mods and their bundled APIs, never ship or require them.
+configurations { motionMods }
+def motionApis = tasks.register('extractMotionApis', Sync) {
+    from({ configurations.motionMods.collect { zipTree(it) } })
+    include 'META-INF/jarjar/*flywheel*.jar', 'META-INF/jarjar/*sable-companion*.jar', 'META-INF/jarjar/*ponder*.jar'
+    into layout.buildDirectory.dir('motion-apis')
+}
+dependencies {
+    implementation 'maven.modrinth:geckolib:k7D9pAsm'
+    motionMods 'maven.modrinth:create:UjX6dr61' // 6.0.10
+    motionMods 'maven.modrinth:sable:fg9dTRz9'  // 2.0.6
+    compileOnly files(configurations.motionMods)
+    compileOnly files(motionApis).asFileTree.matching { include '**/*.jar' }
+}
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 processResources {
     def props = [minecraft_version: minecraft_version, minecraft_version_range: minecraft_version_range,

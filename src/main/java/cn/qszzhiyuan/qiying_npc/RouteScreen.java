@@ -1,5 +1,7 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
 import java.util.*;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.*;
@@ -9,9 +11,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 
 final class RouteScreen extends Screen {
     private static final String[] MODES={"OFF","PATROL","ROAM","QUEST"};
-    private static final String[] LABELS={"停留","定点巡逻","范围漫游","任务往返"};
-    private static final String[] STAGES={"ACTIVE","READY","INCOMPLETE","DONE"};
-    private static final String[] TRIGGERS={"接取去 B，完成回 A","达标待交付","已接取未达标","完成后常驻 B"};
+    private final String[] LABELS={tr("qiying.hud.stay"),tr("qiying.route.patrol"),tr("qiying.route.roam"),tr("qiying.route.quest_route")};
+    private final String[] TRIGGERS={tr("qiying.route.accept_b_finish_a"),tr("qiying.condition.ready_to_turn_in"),tr("qiying.route.active_goals_pending"),tr("qiying.route.stay_at_b_after_completion"),tr("qiying.route.stay_at_b_after_acceptance")};
     final int entity;
     private final RouteTool.Panel data;
     private final NpcRoute r;
@@ -21,7 +22,7 @@ final class RouteScreen extends Screen {
     private String status="";
     private final Set<String> invalid=new HashSet<>();
     RouteScreen(int entity,RouteTool.Panel data) {
-        super(Component.literal("祈樱 · 寻路"));
+        super(Component.literal(tr("qiying.route.qiying_pathfinder")));
         this.entity=entity;this.data=data;r=data.route();selected=r.points.size()-1;
     }
     private Button button(int x,int y,int w,String text,Runnable fn) {
@@ -29,11 +30,15 @@ final class RouteScreen extends Screen {
     }
     private void layout() {clearWidgets();setFocused(null);init();}
     private void label(int x,int y,int w,String text) {
-        addRenderableOnly((g,mx,my,t)->g.drawString(font,font.plainSubstrByWidth(text,w),x,y+5,RpgUi.TEXT,false));
+        addRenderableOnly((g,mx,my,t)->{
+            RpgUi.fit(g,text,x,y+5,w,RpgUi.TEXT);
+            if(font.width(text)>w && mx>=x && mx<x+w && my>=y && my<y+17)
+                setTooltipForNextRenderPass(Component.literal(text));
+        });
     }
     private void number(int l,int top,int width,String name,int value,int min,int max,java.util.function.IntConsumer set) {
-        int gap=font.width(name)+5;
-        label(l,top,gap,name);
+        int gap=Math.min(font.width(name)+5,Math.max(11,width-28));
+        label(l,top,gap-3,name);
         var box=RpgUi.input(l+gap,top,width-gap,17,name);
         box.setMaxLength(9);box.setValue(Integer.toString(value));
         box.setResponder(text->{
@@ -43,7 +48,7 @@ final class RouteScreen extends Screen {
                 set.accept(i);invalid.remove(name);box.setTextColor(RpgUi.IVORY);
                 if(invalid.isEmpty()) status="";
             } catch(NumberFormatException ex) {
-                invalid.add(name);status=name+" 范围 "+min+" 至 "+max;box.setTextColor(0xffff7766);
+                invalid.add(name);status=name+" "+tr("qiying.route.range")+" "+min+" "+tr("qiying.route.to")+" "+max;box.setTextColor(0xffff7766);
             }
         });
         addRenderableWidget(box);
@@ -58,8 +63,8 @@ final class RouteScreen extends Screen {
     private void taskPicker() {
         int limit=Math.max(1,(h-81)/21),pages=Math.max(1,(data.tasks().size()+limit-1)/limit);
         taskPage=Math.clamp(taskPage,0,pages-1);
-        button(x+9,y+25,64,"‹ 返回",()->{picking=false;layout();});
-        label(x+81,y+25,w-160,"选择触发任务   "+(taskPage+1)+" / "+pages);
+        button(x+9,y+25,64,"‹ "+tr("qiying.ui.back"),()->{picking=false;layout();});
+        label(x+81,y+25,w-160,tr("qiying.route.select_trigger_quest")+"   "+(taskPage+1)+" / "+pages);
         button(x+w-66,y+25,26,"‹",()->{taskPage--;layout();}).active=taskPage>0;
         button(x+w-36,y+25,26,"›",()->{taskPage++;layout();}).active=taskPage+1<pages;
         for(int i=0;i<limit && taskPage*limit+i<data.tasks().size();i++) {
@@ -67,7 +72,7 @@ final class RouteScreen extends Screen {
             button(x+10,y+49+i*21,w-20,(task.id().equals(r.quest)?"◆ ":"")+task.title()+" · "+task.id(),
                 ()->{r.quest=task.id();picking=false;layout();});
         }
-        if(data.tasks().isEmpty()) label(x+12,y+50,w-24,"请先用 NPC 编辑器创建任务并保存。");
+        if(data.tasks().isEmpty()) label(x+12,y+50,w-24,tr("qiying.route.create_and_save_a_quest_in"));
     }
     private void motions() {
         var options=new ArrayList<String>();
@@ -76,14 +81,14 @@ final class RouteScreen extends Screen {
         if(minecraft.level.getEntity(entity) instanceof CustomNpc n) options.addAll(NpcClient.motions(n.visual()));
         int limit=Math.max(1,(h-81)/21),pages=(options.size()+limit-1)/limit;
         taskPage=Math.clamp(taskPage,0,pages-1);
-        button(x+9,y+25,64,"‹ 返回",()->{motionPicker=0;layout();});
+        button(x+9,y+25,64,"‹ "+tr("qiying.ui.back"),()->{motionPicker=0;layout();});
         String selectedClip=motionPicker==1?r.arrival:motionPicker==2?r.idleB:r.idleA;
-        label(x+81,y+25,w-160,(motionPicker==1?"到达 B 播放一次":motionPicker==2?"B 点待机":"A 点待机")+"  "+(taskPage+1)+"/"+pages);
+        label(x+81,y+25,w-160,(motionPicker==1?tr("qiying.route.play_once_at_b"):motionPicker==2?tr("qiying.route.idle_at_b"):tr("qiying.route.idle_at_a"))+"  "+(taskPage+1)+"/"+pages);
         button(x+w-66,y+25,26,"‹",()->{taskPage--;layout();}).active=taskPage>0;
         button(x+w-36,y+25,26,"›",()->{taskPage++;layout();}).active=taskPage+1<pages;
         for(int i=0;i<limit && taskPage*limit+i<options.size();i++) {
             String value=options.get(taskPage*limit+i);
-            String text=value.isEmpty()?(motionPicker==1?"无动作":"沿用 AI 待机"):NpcEditorScreen.display(value);
+            String text=value.isEmpty()?(motionPicker==1?tr("qiying.route.no_action"):tr("qiying.route.use_ai_idle")):NpcEditorScreen.display(value);
             button(x+10,y+49+i*21,w-20,(selectedClip.equals(value)?"◆ ":"")+text,()->{
                 if(motionPicker==1) r.arrival=value; else if(motionPicker==2) r.idleB=value; else r.idleA=value;
                 motionPicker=0;layout();
@@ -92,17 +97,17 @@ final class RouteScreen extends Screen {
     }
     @Override protected void init() {
         w=Math.min(530,width-12);h=Math.min(335,height-10);x=(width-w)/2;y=(height-h)/2;
-        if(!invalid.isEmpty()) status="已还原无效坐标或数值";
+        if(!invalid.isEmpty()) status=tr("qiying.route.invalid_values_or_coordinates_reverted");
         invalid.clear();
         if(confirmDelete) {
             int center=x+w/2,mid=y+h/2;
             addRenderableOnly((g,mx,my,t)->{
                 RpgUi.panel(g,center-125,mid-42,250,84);
-                RpgUi.center(g,"删除路点 "+(selected+1)+"？",center,mid-29,RpgUi.GOLD);
+                RpgUi.center(g,tr("qiying.route.delete_waypoint", (selected+1)),center,mid-29,RpgUi.GOLD);
                 RpgUi.center(g,r.points.get(selected).label(),center,mid-9,RpgUi.TEXT);
             });
-            button(center-112,mid+10,108,"取消",this::onClose);
-            button(center+4,mid+10,108,"确认删除",()->{confirmDelete=false;r.points.remove(selected);layout();});
+            button(center-112,mid+10,108,tr("qiying.dialog.cancel"),this::onClose);
+            button(center+4,mid+10,108,tr("qiying.dialog.confirm_delete"),()->{confirmDelete=false;r.points.remove(selected);layout();});
             return;
         }
         if(motionPicker!=0) {motions();return;}
@@ -119,8 +124,8 @@ final class RouteScreen extends Screen {
         scroll=Math.clamp(scroll,0,Math.max(0,r.points.size()-per));
         addRenderableOnly((g,mx,my,t)->{
             RpgUi.panel(g,left,top,lw,bottom-top);RpgUi.panel(g,right,top,rw,bottom-top);
-            RpgUi.section(g,left,top,lw,"路点  "+r.points.size()+"/32");
-            RpgUi.section(g,right,top,rw,"编辑路点  "+(selected+1));
+            RpgUi.section(g,left,top,lw,tr("qiying.route.waypoints")+"  "+r.points.size()+"/32");
+            RpgUi.section(g,right,top,rw,tr("qiying.route.edit_waypoint")+"  "+(selected+1));
         });
         button(left+lw-45,top+1,19,"↑",()->{scroll-=per;layout();}).active=scroll>0;
         button(left+lw-23,top+1,19,"↓",()->{scroll+=per;layout();}).active=scroll+per<r.points.size();
@@ -130,66 +135,69 @@ final class RouteScreen extends Screen {
             button(left+4,top+23+(i-scroll)*20,lw-8,(i==selected?"◆ ":"")+tag+"  "+r.points.get(i).label(),()->{selected=j;layout();});
         }
         if(r.personal()) {
-            button(left+4,listEnd-21,lw-8,"抵达 B · "+NpcEditorScreen.display(r.arrival),()->{motionPicker=1;taskPage=0;layout();})
-                .setTooltip(Tooltip.create(Component.literal("抵达 B 后播放一次，再进入 B 点待机。选无动作可直接切换。")));
+            button(left+4,listEnd-21,lw-8,tr("qiying.route.arrival_at_b")+" · "+NpcEditorScreen.display(r.arrival),()->{motionPicker=1;taskPage=0;layout();})
+                .setTooltip(Tooltip.create(Component.literal(tr("qiying.route.play_once_on_arrival_at_b"))));
             int cell=(lw-9)/2;
-            button(left+4,listEnd,cell-1,(!r.instant()?"◆ ":"")+"步行",()->{r.travel="WALK";layout();})
-                .setTooltip(Tooltip.create(Component.literal("去程依次走过路点，返程沿原路走回。离开模拟范围会暂停。")));
-            button(left+5+cell,listEnd,lw-9-cell,(r.instant()?"◆ ":"")+"瞬移",()->{r.travel="TELEPORT";layout();})
-                .setTooltip(Tooltip.create(Component.literal("在 A、B 点之间直接瞬移，跳过中间路点。")));
+            button(left+4,listEnd,cell-1,(!r.instant()?"◆ ":"")+tr("qiying.ai.walk"),()->{r.travel="WALK";layout();})
+                .setTooltip(Tooltip.create(Component.literal(r.staysAtB()?tr("qiying.route.follow_waypoints_and_stay_at_b"):tr("qiying.route.follow_waypoints_and_retrace_them_on"))));
+            button(left+5+cell,listEnd,lw-9-cell,(r.instant()?"◆ ":"")+tr("qiying.route.teleport"),()->{r.travel="TELEPORT";layout();})
+                .setTooltip(Tooltip.create(Component.literal(tr("qiying.route.teleport_between_a_and_b_skipping"))));
         }
-        button(left+4,bottom-21,lw-8,"＋ 加入脚下位置",this::append).active=r.points.size()<NpcRoute.MAX;
+        button(left+4,bottom-21,lw-8,"＋ "+tr("qiying.route.add_my_position"),this::append).active=r.points.size()<NpcRoute.MAX;
         int l=right+5,b=rw-10;
         int row=top+24,half=b/2;
         var point=r.points.get(selected);
         number(l,row,b/3-2,"X",point.x(),-29999983,29999983,i->{var a=r.points.get(selected);r.points.set(selected,new NpcRoute.Waypoint(i,a.y(),a.z()));});
         number(l+b/3,row,b/3-2,"Y",point.y(),-2048,2048,i->{var a=r.points.get(selected);r.points.set(selected,new NpcRoute.Waypoint(a.x(),i,a.z()));});
         number(l+2*b/3,row,b/3,"Z",point.z(),-29999983,29999983,i->{var a=r.points.get(selected);r.points.set(selected,new NpcRoute.Waypoint(a.x(),a.y(),i));});
-        button(l,row+20,half-1,"用 NPC 位置",()->{r.points.set(selected,data.here());layout();});
-        button(l+half+1,row+20,half-1,"用脚下位置",()->{r.points.set(selected,feet());layout();});
-        button(l,row+40,b/3-1,"上移",()->move(-1)).active=selected>0;
-        button(l+b/3,row+40,b/3-1,"下移",()->move(1)).active=selected+1<r.points.size();
-        button(l+2*b/3,row+40,b/3,"删除",()->{confirmDelete=true;layout();}).active=r.points.size()>1;
+        button(l,row+20,half-1,tr("qiying.route.npc_position"),()->{r.points.set(selected,data.here());layout();});
+        button(l+half+1,row+20,half-1,tr("qiying.route.my_position"),()->{r.points.set(selected,feet());layout();});
+        button(l,row+40,b/3-1,tr("qiying.chapter.up"),()->move(-1)).active=selected>0;
+        button(l+b/3,row+40,b/3-1,tr("qiying.chapter.down"),()->move(1)).active=selected+1<r.points.size();
+        button(l+2*b/3,row+40,b/3,tr("qiying.ai.delete"),()->{confirmDelete=true;layout();}).active=r.points.size()>1;
         if(r.personal()) {
             var task=data.tasks().stream().filter(q->q.id().equals(r.quest)).findFirst().orElse(null);
-            button(l,row+62,b,task==null?"选择触发任务 ›":"任务 · "+task.title(),()->{taskPage=0;picking=true;layout();});
-            int k=Math.max(0,Arrays.asList(STAGES).indexOf(r.stage));
-            var trigger=button(l,row+82,b,TRIGGERS[k]+" ›",()->{r.stage=STAGES[(k+1)%STAGES.length];layout();});
-            if(k==0) trigger.setTooltip(Tooltip.create(Component.literal("接取后前往 B，达标待交付时留在 B，提交完成后返回 A。点击切换条件。")));
-            if(k==3) trigger.setTooltip(Tooltip.create(Component.literal("交付前留在 A，完成后前往 B。重复接取时继续留在 B，重置任务后回 A。")));
+            button(l,row+62,b,task==null?tr("qiying.route.select_trigger_quest")+" ›":tr("qiying.dialogue.quest")+" · "+task.title(),()->{taskPage=0;picking=true;layout();});
+            int k=Math.max(0,Arrays.asList(NpcRoute.STAGES).indexOf(r.stage));
+            var trigger=button(l,row+82,b,TRIGGERS[k]+" ›",()->{r.stage=NpcRoute.STAGES[(k+1)%NpcRoute.STAGES.length];layout();});
+            switch(r.stage) {
+                case "ACTIVE" -> trigger.setTooltip(Tooltip.create(Component.literal(tr("qiying.route.go_to_b_on_acceptance_stay"))));
+                case "DONE" -> trigger.setTooltip(Tooltip.create(Component.literal(tr("qiying.route.stay_at_a_until_completion_then"))));
+                case "ACCEPTED" -> trigger.setTooltip(Tooltip.create(Component.literal(tr("qiying.route.move_to_b_on_first_acceptance"))));
+            }
             for(int i=0;i<2;i++) {
                 boolean atB=i==1;
-                String title=atB?"B 点待机":"A 点待机";
-                String value=NpcEditorScreen.display(r.idleAt(atB,"沿用 AI"));
+                String title=atB?tr("qiying.route.idle_at_b"):tr("qiying.route.idle_at_a");
+                String value=NpcEditorScreen.display(r.idleAt(atB,tr("qiying.route.use_ai")));
                 button(l+i*(half+1),row+102,half-1,(b<202?(atB?"B · ":"A · "):title+" · ")+value,
                     ()->{motionPicker=atB?2:3;taskPage=0;layout();})
-                    .setTooltip(Tooltip.create(Component.literal(title+" · "+value+"，留空时沿用 AI 页的待机设置。")));
+                    .setTooltip(Tooltip.create(Component.literal(title+" · "+value+tr("qiying.route.blank_uses_the_idle_animation_from"))));
             }
-            if(row+139<bottom) label(l,row+122,b,k==3?"完成任务后"+(r.instant()?"瞬移":"步行")+"到 B，抵达后切换待机。":
-                r.instant()?"瞬移往返 · 仅使用 A、B 两点":"步行往返 · 按路点顺序原路返回");
-            if(row+157<bottom) label(l,row+140,b,"未单独设置的待机沿用 AI 页配置。");
+            if(row+139<bottom) label(l,row+122,b,r.staysAtB()?tr("qiying.route.arrival_help", (r.stage.equals("DONE")?tr("qiying.picker.done"):tr("qiying.dialogue.accept")), (r.instant()?tr("qiying.route.teleport"):tr("qiying.ai.walk"))):
+                r.instant()?tr("qiying.route.teleport_both_ways_a_and_b"):tr("qiying.route.walk_both_ways_retrace_route"));
+            if(row+157<bottom) label(l,row+140,b,tr("qiying.route.unset_idle_animations_use_ai_settings"));
         } else if(r.enabled()) {
-            if(wander) number(l,row+62,b,"A 点半径（格）",r.radius,1,48,i->r.radius=i);
-            else button(l,row+62,b,r.loop?"循环 · B 到 A ›":"折返 · 原路返回 ›",()->{r.loop=!r.loop;layout();});
-            number(l,row+83,b,"停留时间（秒）",r.pause,0,300,i->r.pause=i);
-            if(row+119<bottom) label(l,row+103,b,wander?"以第一个路点为中心，随机选择落脚点。":"按左侧路点顺序行走。");
+            if(wander) number(l,row+62,b,tr("qiying.route.radius_at_a_blocks"),r.radius,1,48,i->r.radius=i);
+            else button(l,row+62,b,r.loop?tr("qiying.route.loop_b_to_a")+" ›":tr("qiying.route.reverse_route")+" ›",()->{r.loop=!r.loop;layout();});
+            number(l,row+83,b,tr("qiying.route.pause_s"),r.pause,0,300,i->r.pause=i);
+            if(row+119<bottom) label(l,row+103,b,wander?tr("qiying.route.roam_randomly_around_the_first_point"):tr("qiying.route.follow_the_points_in_order"));
         } else {
-            label(l,row+64,b,"停用路线，保留路点。");
+            label(l,row+64,b,tr("qiying.route.route_off_waypoints_kept"));
         }
         int foot=y+h-25;
-        button(x+8,foot,Math.min(108,w/3),"继续取点",()->submit(true));
-        button(x+w-115,foot,54,"保存",()->submit(false)).active=!saving;
-        button(x+w-58,foot,50,"取消",this::onClose);
+        button(x+8,foot,Math.min(108,w/3),tr("qiying.route.add_points"),()->submit(true));
+        button(x+w-115,foot,54,tr("qiying.ui.save"),()->submit(false)).active=!saving;
+        button(x+w-58,foot,50,tr("qiying.dialog.cancel"),this::onClose);
     }
     private void submit(boolean draft) {
         if(saving || !invalid.isEmpty()) return;
-        if(!draft && r.enabled() && !r.mode.equals("ROAM") && r.points.size()<2) {status="至少需要 A、B 两个路点";return;}
-        if(!draft && r.personal() && r.quest.isEmpty()) {status="请先选择触发任务";return;}
+        if(!draft && r.enabled() && !r.mode.equals("ROAM") && r.points.size()<2) {status=tr("qiying.route.set_at_least_two_points_a");return;}
+        if(!draft && r.personal() && r.quest.isEmpty()) {status=tr("qiying.route.choose_the_trigger_quest_first");return;}
         PacketDistributor.sendToServer(new NpcNetwork.ToServer(draft?"routeClose":"route",entity,data.uuid(),data.revision(),NpcConfig.JSON.toJson(r)));
         if(draft) {
-            minecraft.player.displayClientMessage(Component.literal("潜行右键方块追加路点，右键空气返回并保存"),true);
+            minecraft.player.displayClientMessage(Component.literal(tr("qiying.route.sneak_and_right_click_blocks_to")),true);
             minecraft.setScreen(null);
-        } else {saving=true;status="正在保存…";}
+        } else {saving=true;status=tr("qiying.route.saving");}
     }
     void rejected(String key) {status=Component.translatable(key).getString();saving=false;}
     @Override public void onClose() {
@@ -209,8 +217,8 @@ final class RouteScreen extends Screen {
     @Override public void renderBackground(GuiGraphics g,int mx,int my,float t) {
         RpgUi.desk(g,width,height);RpgUi.frame(g,x,y,w,h);
         RpgUi.art(g,"seal",x+7,y+4,16,16,16,16);
-        g.drawString(font,font.plainSubstrByWidth("寻路  ·  "+data.name(),w-38),x+27,y+8,RpgUi.GOLD,false);
-        String hint=status.isBlank()?(r.personal()?(r.instant()?"瞬移":"步行")+(r.stage.equals("DONE")?" A → B":"往返"):"潜行右键取点"):status;
+        g.drawString(font,font.plainSubstrByWidth(tr("qiying.route.pathfinder")+"  ·  "+data.name(),w-38),x+27,y+8,RpgUi.GOLD,false);
+        String hint=status.isBlank()?(r.personal()?(r.instant()?tr("qiying.route.teleport"):tr("qiying.ai.walk"))+(r.staysAtB()?" A → B":" · "+tr("qiying.route.round_trip")):tr("qiying.route.sneak_right_click_to_mark")):status;
         int space=w-139-Math.min(108,w/3);
         RpgUi.center(g,font.plainSubstrByWidth(hint,space),x+Math.min(108,w/3)+14+space/2,y+h-20,status.isBlank()?RpgUi.MINT:0xff8e221b);
         if(font.width(hint)>space && my>=y+h-34) setTooltipForNextRenderPass(Component.literal(hint));

@@ -24,7 +24,7 @@ final class QuestCommands {
                 .executes(ctx->{
                     String id=StringArgumentType.getString(ctx,"id");
                     var q=NpcWorld.of(ctx.getSource().getServer()).tasks.get(id);
-                    if(q==null) throw new SimpleCommandExceptionType(Component.literal("找不到任务编号 "+id)).create();
+                    if(q==null) throw new SimpleCommandExceptionType(Component.translatable("qiying.reset.missing_quest",id)).create();
                     return reset(ctx.getSource(),EntityArgument.getPlayers(ctx,"players"),q);
                 }))));
         quests.then(literal("resetall").then(argument("players",EntityArgument.players())
@@ -32,20 +32,20 @@ final class QuestCommands {
         event.getDispatcher().register(root.then(quests));
     }
     private static int reset(net.minecraft.commands.CommandSourceStack source,Collection<ServerPlayer> players,NpcConfig.Quest task) {
-        String label=task==null?"全部任务":"任务「"+task.title+"」";
+        Component label=task==null?Component.translatable("qiying.chapter.all_quests"):Component.translatable("qiying.reset.quest",task.title);
         for(var p:players) {
             clear(NpcNetwork.playerData(p),task);
             QuestBlocks.resetInput(p);
             NpcNetwork.resetView(p);
             QuestBlocks.sync(p);
             QuestTracker.sync(p);
-            p.sendSystemMessage(Component.literal("已重置你的"+label));
+            p.sendSystemMessage(Component.translatable("qiying.reset.player",label));
         }
-        source.sendSuccess(()->Component.literal("已为 "+players.size()+" 名玩家重置"+label),true);
+        source.sendSuccess(()->Component.translatable("qiying.reset.success",players.size(),label),true);
         return players.size();
     }
     static void clear(CompoundTag data,NpcConfig.Quest task) {
-        for(var bucket:List.of("QiyingQuest","QiyingProgress","QiyingIssuers")) {
+        for(var bucket:QuestLogic.PLAYER_BUCKETS) {
             if(task==null) data.remove(bucket);
             else data.getCompound(bucket).remove(task.progressKey);
         }

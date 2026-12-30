@@ -28,8 +28,8 @@ final class RidingTool extends Item {
             event.setCanceled(true);
         }
     }
-    private static InteractionResult note(ServerPlayer p,String text) {
-        p.displayClientMessage(Component.literal(text),true);
+    private static InteractionResult note(ServerPlayer p,String key,Object... args) {
+        p.displayClientMessage(Component.translatable(key,args),true);
         return InteractionResult.SUCCESS;
     }
     private static CustomNpc passenger(ServerPlayer p) {
@@ -43,19 +43,19 @@ final class RidingTool extends Item {
         if(!QiyingNpc.requireOperator(p) || !target.visibleTo(p) || !target.isAlive()) return InteractionResult.FAIL;
         if(p.isShiftKeyDown()) {
             selected.remove(p);
-            if(!target.isPassenger()) return note(p,"已取消选择");
+            if(!target.isPassenger()) return note(p,"qiying.ride.selection_cleared");
             target.stopRiding();
-            return note(p,target.isPassenger()?"无法离座":"已解除骑乘");
+            return note(p,target.isPassenger()?"qiying.ride.cannot_dismount":"qiying.ride.dismounted");
         }
         var npc=passenger(p);
         if(npc==null) {
             selected.put(p,target.getUUID());
-            return note(p,"已选择 "+target.label().getString()+" · 右键另一名 NPC 或方块，右键空气取消");
+            return note(p,"qiying.ride.selected",target.label());
         }
-        if(npc==target) return note(p,"不能骑乘自己，请选择其他 NPC 或方块");
-        if(!Objects.equals(npc.owner(),target.owner())) return note(p,"个人路线角色与公共角色不能互相骑乘");
-        if(target.isVehicle() || target.isPassengerOfSameVehicle(npc)) return note(p,"目标已有乘客或处于同一骑乘关系中");
-        if(!npc.startRiding(target,true)) return note(p,"无法骑乘该 NPC");
+        if(npc==target) return note(p,"qiying.ride.choose_another_npc_or_block_an");
+        if(!Objects.equals(npc.owner(),target.owner())) return note(p,"qiying.ride.personal_and_shared_npcs_cannot_ride");
+        if(target.isVehicle() || target.isPassengerOfSameVehicle(npc)) return note(p,"qiying.ride.target_has_a_passenger_or_shares");
+        if(!npc.startRiding(target,true)) return note(p,"qiying.ride.cannot_ride_this_npc");
         return finish(p,npc);
     }
     private static InteractionResult finish(ServerPlayer p,CustomNpc npc) {
@@ -64,43 +64,43 @@ final class RidingTool extends Item {
         npc.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
         npc.fallDistance=0;
         npc.getVehicle().positionRider(npc);
-        return note(p,"已就座 · 潜行右键 NPC 可解除骑乘");
+        return note(p,"qiying.ride.seated_sneak_and_right_click_the");
     }
     @Override public InteractionResult onItemUseFirst(ItemStack stack,UseOnContext ctx) {
         if(!(ctx.getPlayer() instanceof ServerPlayer p)) return InteractionResult.SUCCESS;
         if(!QiyingNpc.requireOperator(p)) return InteractionResult.FAIL;
         var npc=passenger(p);
-        if(npc==null) return note(p,"请先右键选择一名 NPC");
+        if(npc==null) return note(p,"qiying.ride.right_click_an_npc_first");
         var pos=ctx.getClickedPos();
         var level=p.serverLevel();
         var state=level.getBlockState(pos);
-        if(state.isAir() || !level.getWorldBorder().isWithinBounds(pos)) return note(p,"请选择有效方块");
+        if(state.isAir() || !level.getWorldBorder().isWithinBounds(pos)) return note(p,"qiying.ride.select_a_valid_block");
         if(ModList.get().isLoaded("create")) {
             try {
                 var api=CreateSeat.api();
                 if(api.type.isInstance(state.getBlock())) {
-                    if(npc.owner()!=null) return note(p,"机械动力座位为全服共用，请选公共 NPC");
-                    if((boolean)api.occupied.invoke(null,level,pos)) return note(p,"该坐垫已被占用");
-                    if(!(boolean)api.allowed.invoke(null,npc)) return note(p,"机械动力不允许此角色就座");
+                    if(npc.owner()!=null) return note(p,"qiying.ride.create_seats_are_shared_select_a");
+                    if((boolean)api.occupied.invoke(null,level,pos)) return note(p,"qiying.ride.seat_occupied");
+                    if(!(boolean)api.allowed.invoke(null,npc)) return note(p,"qiying.ride.create_does_not_allow_this_character");
                     var previous=npc.getVehicle();
                     api.sit.invoke(null,level,pos,npc);
-                    if(!npc.isPassenger() || npc.getVehicle()==previous) return note(p,"机械动力坐垫就座失败");
+                    if(!npc.isPassenger() || npc.getVehicle()==previous) return note(p,"qiying.ride.failed_to_use_create_seat");
                     return finish(p,npc);
                 }
             } catch(ReflectiveOperationException | LinkageError ex) {
                 if(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace().equals("create")) {
                     com.mojang.logging.LogUtils.getLogger().warn("Cannot use Create seat API",ex);
-                    return note(p,"机械动力坐垫接口不可用，请检查版本");
+                    return note(p,"qiying.ride.create_seat_api_unavailable_check_the");
                 }
             }
         }
-        if(!NpcSeat.sit(npc,pos)) return note(p,"该位置已被占用或无法就座");
+        if(!NpcSeat.sit(npc,pos)) return note(p,"qiying.ride.position_occupied_or_unsuitable_for_sitting");
         return finish(p,npc);
     }
     @Override public InteractionResultHolder<ItemStack> use(Level level,Player player,InteractionHand hand) {
         if(player instanceof ServerPlayer p && QiyingNpc.requireOperator(p)) {
             selected.remove(p);
-            note(p,"已取消选择");
+            note(p,"qiying.ride.selection_cleared");
         }
         return InteractionResultHolder.sidedSuccess(player.getItemInHand(hand),level.isClientSide);
     }

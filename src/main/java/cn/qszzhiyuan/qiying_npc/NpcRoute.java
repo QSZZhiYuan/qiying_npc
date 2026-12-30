@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerLevel;
 /** World coordinates are the blocks occupied by the NPC's feet. */
 final class NpcRoute {
     static final int MAX=32;
+    static final String[] STAGES={"ACTIVE","READY","INCOMPLETE","DONE","ACCEPTED"};
     String mode="OFF", quest="", stage="ACTIVE", dimension="";
     String travel="WALK";
     String arrival="", idleA="", idleB="";
@@ -25,6 +26,7 @@ final class NpcRoute {
         this.dimension=dimension;
     }
     boolean personal() {return mode.equals("QUEST");}
+    boolean staysAtB() {return stage.equals("DONE") || stage.equals("ACCEPTED");}
     boolean instant() {return personal() && "TELEPORT".equals(travel);}
     int endpoint(boolean toB) {return toB?points.size()-1:0;}
     int nextStep(int step,boolean toB) {
@@ -33,6 +35,7 @@ final class NpcRoute {
     boolean enabled() {return !mode.equals("OFF");}
     boolean atB(QuestLogic book) {
         if(!personal()) return false;
+        if(stage.equals("ACCEPTED")) return book.hasAccepted(quest);
         if(stage.equals("DONE")) return book.hasCompleted(quest);
         return book.matches(quest,switch(stage) {
             case "READY" -> 4;
@@ -50,7 +53,7 @@ final class NpcRoute {
         idleB=NpcConfig.text(idleB,160).trim();
         mode=NpcConfig.oneOf(mode,"OFF","PATROL","ROAM","QUEST");
         travel=NpcConfig.oneOf(travel,"WALK","TELEPORT");
-        stage=NpcConfig.oneOf(stage,"ACTIVE","READY","INCOMPLETE","DONE");
+        stage=NpcConfig.oneOf(stage,STAGES);
         dimension=NpcConfig.id(dimension);quest=NpcConfig.key(quest);
         radius=Math.clamp(radius,1,48);pause=Math.clamp(pause,0,300);
         points=NpcConfig.list(points,MAX,w->{});

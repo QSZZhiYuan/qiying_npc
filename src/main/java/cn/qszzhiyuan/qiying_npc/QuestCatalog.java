@@ -8,6 +8,9 @@ final class QuestCatalog {
     private final Map<String,NpcConfig.Quest> ids=new LinkedHashMap<>(), keys=new HashMap<>(), handIns=new HashMap<>();
     static final int MAX_CHAPTERS=256;
     static final String ALL="*";
+    // These reserved names predate localization and remain stable across client languages.
+    static final Set<String> RESERVED_CHAPTERS=Set.of("全部章节","未分章");
+    static final String UNCATEGORIZED="未分类";
     static final class Chapter {
         String id=UUID.randomUUID().toString(), title="", prerequisite="";
         boolean plaque=true;
@@ -25,7 +28,7 @@ final class QuestCatalog {
         if(types==null || types.size()>128) return false;
         for(var entry:types.entrySet()) {
             var name=entry.getKey();var color=entry.getValue();
-            if(name.isBlank() || name.equals("未分类") || !name.equals(NpcConfig.text(name,32).strip())
+            if(name.isBlank() || name.equals(UNCATEGORIZED) || !name.equals(NpcConfig.text(name,32).strip())
                 || color==null || color<0 || color>0xffffff) return false;
         }
         return tasks.stream().allMatch(q->q.category.isEmpty() || types.containsKey(q.category));
@@ -46,7 +49,7 @@ final class QuestCatalog {
         if(retired.contains(playerData.getString(QuestTracker.KEY))) playerData.remove(QuestTracker.KEY);
         var pending=playerData.getCompound("QiyingFollowups");
         for(var key:List.copyOf(pending.getAllKeys())) if(retired.contains(key) || retired.contains(pending.getString(key))) pending.remove(key);
-        for(String bucket:List.of("QiyingQuest","QiyingProgress","QiyingIssuers")) {
+        for(String bucket:QuestLogic.PLAYER_BUCKETS) {
             var data=playerData.getCompound(bucket);
             for(String key:List.copyOf(data.getAllKeys())) if(retired.contains(key)) data.remove(key);
         }
@@ -79,7 +82,7 @@ final class QuestCatalog {
             rows.add(new ChapterRow(chapter.id,chapter.title,completed(list,states),list.size(),locked==null?"":locked.title));
         }
         var loose=members("");
-        if(!loose.isEmpty()) rows.add(new ChapterRow("","未分章",completed(loose,states),loose.size(),""));
+        if(!loose.isEmpty()) rows.add(new ChapterRow("","",completed(loose,states),loose.size(),""));
         return rows;
     }
     private static int completed(List<NpcConfig.Quest> list,CompoundTag states) {
@@ -183,7 +186,7 @@ final class QuestCatalog {
     static boolean validDependencies(List<NpcConfig.Quest> tasks,List<Chapter> groups) {
         if(groups.size()>MAX_CHAPTERS) return false;
         var prerequisites=new HashMap<String,String>();
-        var titles=new HashSet<String>(List.of("全部章节","未分章"));
+        var titles=new HashSet<>(RESERVED_CHAPTERS);
         var edges=new HashMap<String,List<String>>();
         for(var ch:groups) {
             if(ch.id.isBlank() || !NpcConfig.key(ch.id).equals(ch.id) || ch.title.isBlank()

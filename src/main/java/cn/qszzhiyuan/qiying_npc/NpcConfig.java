@@ -14,6 +14,7 @@ public final class NpcConfig {
     public static final Gson JSON = new Gson();
     public static final int MAX_JSON = 48_000;
     public String name = "旅人", title = "", appearance = "steve";
+    public NpcSkin skin;
     public String vanilla = "minecraft:zombie", geometry = "", animation = "", texture = "";
     public boolean boss = false, hideName, hideTitle;
     public double nameOffset, modelScale=1;
@@ -173,9 +174,9 @@ public final class NpcConfig {
         static final String[] MASKS = {"NONE","NEW","INCOMPLETE","NEW_INCOMPLETE","READY","NEW_READY",
             "ACTIVE","UNFINISHED","DONE","NEW_DONE","INCOMPLETE_DONE","NOT_READY","READY_DONE",
             "NOT_INCOMPLETE","STARTED","ALL"};
-        static final String[] LABELS = {"请选择状态","未接取","尚未达标","未接或未达标","达标待交付","未接或待交付",
-            "已接取","未完成","已完成","未接或已完成","未达标或已完成","除待交付外","待交付或已完成",
-            "除未达标外","接取后全部","全部状态"};
+        static final String[] LABELS = {"qiying.state.choose_state","qiying.dialogue.not_accepted","qiying.state.goals_pending","qiying.state.not_taken_or_pending","qiying.condition.ready_to_turn_in","qiying.state.not_taken_or_ready",
+            "qiying.condition.accepted","qiying.condition.incomplete","qiying.dialogue.completed","qiying.state.not_taken_or_done","qiying.state.pending_or_done","qiying.state.except_ready","qiying.state.ready_or_done",
+            "qiying.state.except_pending","qiying.state.any_after_acceptance","qiying.state.all_states"};
         int mask() { return Math.max(0,java.util.Arrays.asList(MASKS).indexOf(when)); }
         void cleanGate() {
             gate=key(gate);
@@ -327,6 +328,10 @@ public final class NpcConfig {
     public static final class Point {
         public String dimension = "minecraft:overworld";
         public double x, y = 64, z;
+        // Keep the original coordinates and identity stable for existing progress and guide keys.
+        BlockRef bound, picked;
+        BlockRef ref() {return bound!=null?bound:BlockRef.fixed(net.minecraft.core.BlockPos.containing(x,y,z));}
+        void unbind() {bound=picked=null;}
         void clean() { dimension = id(dimension); }
         boolean valid() {
             return !dimension.isEmpty() && Math.abs(x)<29999984 && Math.abs(z)<29999984 && Math.abs(y)<20000000;
@@ -407,7 +412,8 @@ public final class NpcConfig {
             }
             if(waiting()) return "WAIT:"+(realTime?"real":"game")+(days()?":day:":":sec:")+duration();
             String base=type+":"+(point==null ? target : point.dimension+":"+point.x+":"+point.y+":"+point.z);
-            if(block()) return base+":"+target+(type.equals("CLICK")?":"+button+":"+held+":"+ticks():"");
+            if(block()) return base+(point!=null && point.picked!=null?":"+point.picked.entity()+":"+point.picked.pos():"")
+                +":"+target+(type.equals("CLICK")?":"+button+":"+held+":"+ticks():"");
             if(point!=null) base+=":"+radius;
             return stay()?base+":stay:"+duration():base;
         }
@@ -444,7 +450,7 @@ public final class NpcConfig {
             item=""; goals=list(goals,12,Goal::clean);
             if (reward == null) reward = new Reward(); reward.clean(); }
     }
-    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String ride, String name, String title, double offset, float scale, HandPose mainPose, HandPose offPose) {
+    public record Visual(String appearance, String vanilla, String geometry, String animation, String texture, String idle, int idleSeconds, String walk, String ride, String name, String title, double offset, float scale, HandPose mainPose, HandPose offPose, NpcSkin skin) {
         HandPose handPose(boolean offhand) { return HandPose.orDefault(offhand ? offPose : mainPose); }
     }
     String attackClip() {
@@ -459,7 +465,7 @@ public final class NpcConfig {
         return NpcPreset.find(geometry)!=null?"sit":"";
     }
     public Visual visual() { return visual(idle); }
-    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, ridingClip(), hideName ? "" : name, hideTitle ? "" : title, nameOffset,(float)bound(modelScale,1,.1,20),mainPose,offPose); }
+    Visual visual(String idle) { return new Visual(appearance, vanilla, geometry, animation, texture, idle, idleSeconds, walk, ridingClip(), hideName ? "" : name, hideTitle ? "" : title, nameOffset,(float)bound(modelScale,1,.1,20),mainPose,offPose,"steve".equals(appearance)?skin:null); }
     static List<String> sequence(String group) {
         return java.util.Arrays.stream(text(group,1290).split("[,，]")) .map(String::trim).filter(s -> !s.isEmpty()).limit(8).map(s -> text(s,160)).toList();
     }
@@ -478,6 +484,7 @@ public final class NpcConfig {
         name = text(name, 64); if (NpcText.plain(name).isBlank()) name = "NPC"; title = text(title, 60);
         if(NpcText.plain(title).isBlank()) title="";
         appearance = oneOf(appearance, "steve", "vanilla", "geo");
+        if (skin!=null && skin.unpack()==null) skin=null;
         vanilla = id(vanilla); geometry = id(geometry); animation = id(animation); texture = id(texture);
         color = oneOf(color, "PURPLE", "PINK", "BLUE", "RED", "GREEN", "YELLOW", "WHITE");
         creature = oneOf(creature, "NORMAL", "UNDEAD", "ARTHROPOD", "AQUATIC", "ILLAGER");

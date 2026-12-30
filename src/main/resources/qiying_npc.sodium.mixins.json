@@ -1,0 +1,7 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "cn.qszzhiyuan.qiying_npc.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["DisguiseSodiumMixin"]
+}

@@ -1,9 +1,13 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 import software.bernie.geckolib.cache.GeckoLibCache;
@@ -13,7 +17,7 @@ import java.util.function.*;
 
 final class NpcEditorScreen extends Screen {
     private static final int GOLD = RpgUi.GOLD;
-    private static final String[] TABS = {"主页", "AI", "物品栏", "对话", "全局任务", "阵营", "生成"};
+    private final String[] TABS = {tr("qiying.ui.home"), tr("qiying.ui.ai"), tr("qiying.ui.inventory"), tr("qiying.ui.dialogue"), tr("qiying.ui.quests"), tr("qiying.ui.faction"), tr("qiying.ui.spawn")};
     int entity;
     private UUID uuid;
     private final UUID profile;
@@ -35,6 +39,10 @@ final class NpcEditorScreen extends Screen {
     private String picker = "", status = "", previewMotion = "";
     private CustomNpc dummy;
     private boolean rebuilding, saving;
+    private String skinQuery;
+    private EditBox skinInput;
+    private Button skinFetch, skinReset;
+    private java.util.concurrent.CompletableFuture<NpcSkin> skinRequest;
     private boolean editingHands,offhand,draggingHands;
     private float handYaw,handPitch,handZoom=1;
     private NpcConfig fitting;
@@ -42,6 +50,7 @@ final class NpcEditorScreen extends Screen {
     private long clickAt;
     private NpcConfig.Line condition;
     private NpcConfig.Goal goalEdit;
+    private static NpcEditorScreen pickingEditor;
     private NpcConfig.Option effects;
     private boolean commands;
     private final boolean allowConsole;
@@ -51,43 +60,45 @@ final class NpcEditorScreen extends Screen {
     private final Map<String,String> pickerLocations=new HashMap<>();
     private boolean subpage() { return editingHands || commands || questDisplay || editingStats || openingRules || condition!=null || goalEdit!=null || effects!=null || dialogueSettings || rewardEdit!=null; }
     private void resetPicker() {
+        cancelSkinRequest();
         stopAudio(); itemSelection=null; backpack=null; fitting=null; candidate=""; picker=""; clickAt=0; filter=""; dummy=null;
     }
     private void stopAudio() { if(audition!=null) {minecraft.getSoundManager().stop(audition); audition=null;} }
-    @Override public void removed() { stopAudio(); }
+    @Override public void removed() { stopAudio(); cancelSkinRequest(); }
     private String submitted,originalCatalogue,submittedCatalogue;
     private String catalogueJson() {return NpcConfig.JSON.toJson(List.of(c.quests,chapters,categories));}
     void refreshed(int id,NpcNetwork.Editor fresh) {
         if(!saving) return;
         var screen=new NpcEditorScreen(id,fresh);
-        screen.tab=tab;screen.status="已保存 NPC，并同步最新任务目录";
+        screen.tab=tab;screen.status=tr("qiying.ui.saved_synced");
         minecraft.setScreen(screen);
     }
 
     NpcEditorScreen(int entity, NpcNetwork.Editor data) {
-        super(Component.literal("祈樱 · NPC 编辑器")); this.entity = entity; uuid = data.uuid(); rev = data.revision(); c = data.config();
+        super(Component.literal(tr("qiying.ui.editor_title"))); this.entity = entity; uuid = data.uuid(); rev = data.revision(); c = data.config();
+        skinQuery=c.skin==null?"":c.skin.name();
         profile=data.profile(); catalog=data.catalog(); chapters=data.chapters();categories=data.categories(); npcNames.putAll(data.names());
         if(c.legacyGreeting()) c.dialogue.getFirst().text="";
         allowConsole=data.allowConsole();
         originalCatalogue=catalogueJson();
     }
-    void resetDone() { status="已复位，路线设置保持不变"; }
+    void resetDone() { status=tr("qiying.ui.recalled"); }
     void saved(NpcNetwork.Saved result) {
         boolean unchanged=saving && submittedCatalogue.equals(catalogueJson()) && draftJson().equals(submitted);
         originalCatalogue=submittedCatalogue;
         rev=result.npc();catalog=result.catalog();
         entity=result.entity();uuid=result.uuid();
-        if(unchanged) {status="已保存到世界";dirty=false;}
-        else if(dirty) status="仍有未保存的改动";
+        if(unchanged) {status=tr("qiying.ui.saved_world");dirty=false;}
+        else if(dirty) status=tr("qiying.ui.pending");
         saving=false;
     }
     void rejected(String key) { saving = false; status = Component.translatable(key).getString(); }
     private void relayout() { rebuilding = true; clearWidgets(); setFocused(null); init(); rebuilding = false; }
-    private void change() { dirty=true; status = "有未保存的改动"; }
+    private void change() { dirty=true; status = tr("qiying.ui.unsaved"); }
     private void nav(Runnable operation) { operation.run(); page = 0; relayout(); }
     @Override protected void init() {
         w = Math.min(760, width - 12); x = (width - w) / 2; y = 7;
-        longText=null;
+        longText=null;skinInput=null;
         if(confirm!=null) {confirmation();return;}
         if(renameDraft!=null) {renameScreen();return;}
         var names = TABS.length;
@@ -97,12 +108,12 @@ final class NpcEditorScreen extends Screen {
         }
         boolean preview = (tab == 0 || tab == 1 && !editingStats) && w >= 300 && picker.isEmpty();
         formW = preview ? w - Math.min(145,w/3) : w;
-        button(x+w-158,height-26,51,20,"复位",()->{
+        button(x+w-158,height-26,51,20,tr("qiying.ui.recall"),()->{
             if(saving) return;
             PacketDistributor.sendToServer(new NpcNetwork.ToServer("reset",entity,uuid,rev,""));
-        }).setTooltip(Tooltip.create(Component.literal("立即回到原位。个人路线回 A 点，保留任务进度和路线。")));
-        button(x+w-105,height-26,51,20,"保存",this::save);
-        button(x+w-52,height-26,51,20,(!picker.isEmpty() || subpage() || managingChapters)?"返回":"关闭",this::onClose);
+        }).setTooltip(Tooltip.create(Component.literal(tr("qiying.ui.return_home_now_personal_routes_return"))));
+        button(x+w-105,height-26,51,20,tr("qiying.ui.save"),this::save);
+        button(x+w-52,height-26,51,20,(!picker.isEmpty() || subpage() || managingChapters)?tr("qiying.ui.back"):tr("qiying.ui.close"),this::onClose);
         if(backpack!=null) {
             int top=y+37,bottom=height-32;
             addRenderableOnly((g,mx,my,t)->backpack.draw(g,x+3,top,w-6,bottom));
@@ -134,7 +145,11 @@ final class NpcEditorScreen extends Screen {
             if(index>=rows.size()) break;
             int yy=y+39+i*rowHeight; var row=rows.get(index);
             int lw = row.label.isEmpty() ? 0 : Math.min(104,formW/2-5);
-            if (lw != 0) addRenderableOnly((g,mx,my,t) -> g.drawString(font,font.plainSubstrByWidth(row.label,lw-8),x+8,yy+6,RpgUi.TEXT,false));
+            if (lw != 0) addRenderableOnly((g,mx,my,t) -> {
+                RpgUi.fit(g,row.label,x+8,yy+6,lw-8,RpgUi.TEXT);
+                if(mx>=x+8 && mx<x+lw && my>=yy && my<yy+19 && font.width(row.label)>lw-8)
+                    setTooltipForNextRenderPass(Component.literal(row.label));
+            });
             row.add.accept(new int[]{x+8+lw,Math.max(10,formW-16-lw)},yy);
         }
         if (pages > 1) {
@@ -155,7 +170,7 @@ final class NpcEditorScreen extends Screen {
             String name=switch(v.appearance) {
                 case "vanilla" -> NpcLabels.entity(v.vanilla);
                 case "geo" -> NpcLabels.model(v.geometry);
-                default -> "史蒂夫";
+                default -> v.skin==null?tr("qiying.ui.steve"):v.skin.name();
             };
             RpgUi.center(g,font.plainSubstrByWidth(name,rr-xx-10),(xx+rr)/2,y+46,RpgUi.GOLD);
             dummy.preview(v); dummy.previewAnimation=fitting==null?previewMotion:"";
@@ -171,8 +186,8 @@ final class NpcEditorScreen extends Screen {
                     Math.max(1,(int)(scale*.91)),(size.height()-dummy.getBbHeight())/2,yaw,pitch,dummy);
                 g.pose().popPose();
             }
-            String hint=picker.isEmpty()?(previewMotion.isBlank()?"移动鼠标旋转":display(previewMotion)):"单击预览  双击选用";
-            RpgUi.center(g,font.plainSubstrByWidth(hint,rr-xx-6),(xx+rr)/2,bottom-14,RpgUi.MINT);
+            String hint=picker.isEmpty()?(previewMotion.isBlank()?tr("qiying.ui.move_mouse_to_rotate"):display(previewMotion)):tr("qiying.ui.preview_hint");
+            RpgUi.centerFit(g,hint,(xx+rr)/2,bottom-14,rr-xx-6,RpgUi.MINT);
         });
     }
     private Button button(int x,int y,int w,int h,String caption,Runnable run) {
@@ -180,7 +195,13 @@ final class NpcEditorScreen extends Screen {
     }
     private void row(String label,ObjIntConsumer<int[]> draw) { rows.add(new Row(label,draw)); }
     private void act(String text,Runnable r) { row("",(p,y) -> button(p[0],y,p[1],19,text,r)); }
-    private void info(String text) { row("",(p,y) -> addRenderableOnly((g,mx,my,t) -> g.drawString(font,font.plainSubstrByWidth(text,p[1]),p[0],y+6,GOLD,false))); }
+    private void info(String text) {
+        row("",(p,y)->addRenderableOnly((g,mx,my,t)->{
+            RpgUi.fit(g,text,p[0],y+6,p[1],GOLD);
+            if(font.width(text)>p[1] && mx>=p[0] && mx<p[0]+p[1] && my>=y && my<y+19)
+                setTooltipForNextRenderPass(Component.literal(text));
+        }));
+    }
     private void field(String label, Supplier<String> get, Consumer<String> set, int max) {
         row(label,(p,y) -> {
             var box = RpgUi.input(p[0],y+1,p[1],17,label);
@@ -189,7 +210,7 @@ final class NpcEditorScreen extends Screen {
     }
     private void num(String label,IntSupplier get,IntConsumer set) { field(label,() -> Integer.toString(get.getAsInt()),s -> { try { set.accept(Integer.parseInt(s)); } catch (NumberFormatException ignored) {} },10); }
     private void decimal(String label,DoubleSupplier get,DoubleConsumer set) { field(label,() -> Double.toString(get.getAsDouble()),s -> { try { double value = Double.parseDouble(s); if (Double.isFinite(value)) set.accept(value); } catch (NumberFormatException ignored) {} },12); }
-    private void flag(String label,BooleanSupplier get,Consumer<Boolean> set) { row(label,(p,y) -> button(p[0],y,p[1],19,get.getAsBoolean()?"开启":"关闭",() -> { set.accept(!get.getAsBoolean()); change(); relayout(); })); }
+    private void flag(String label,BooleanSupplier get,Consumer<Boolean> set) { row(label,(p,y) -> button(p[0],y,p[1],19,get.getAsBoolean()?tr("qiying.ui.on"):tr("qiying.disguise.off"),() -> { set.accept(!get.getAsBoolean()); change(); relayout(); })); }
     private void cycle(String label,Supplier<String> get,Consumer<String> set,String[] values,String[] captions) {
         row(label,(p,y) -> {
             int i=Math.max(0,Arrays.asList(values).indexOf(get.get()));
@@ -199,12 +220,12 @@ final class NpcEditorScreen extends Screen {
     private void pick(String key) { resetPicker(); picker=key; pickPage=0; relayout(); }
     static String display(String value) {
         return switch(value) {
-            case "@bow" -> "鞠躬"; case "@hop" -> "轻跳"; case "@walk" -> "原地行走";
-            case "attack","animation.steve.attack" -> "攻击";
-            case "animation.steve.sit" -> "坐下"; case "idle" -> "待机"; case "walk" -> "行走"; case "run" -> "奔跑";
-            case "talk" -> "交谈"; case "interact" -> "互动"; case "lean_wall" -> "倚墙";
-            case "salute" -> "敬礼"; case "repair" -> "修理"; case "present" -> "展示"; case "sit" -> "坐下";
-            case "" -> "无"; default -> value;
+            case "@bow" -> tr("qiying.motion.bow"); case "@hop" -> tr("qiying.motion.hop"); case "@walk" -> tr("qiying.motion.walk_in_place");
+            case "attack","animation.steve.attack" -> tr("qiying.motion.attack");
+            case "animation.steve.sit" -> tr("qiying.motion.sit"); case "idle" -> tr("qiying.motion.idle"); case "walk" -> tr("qiying.motion.walk"); case "run" -> tr("qiying.motion.run");
+            case "talk" -> tr("qiying.motion.talk"); case "interact" -> tr("qiying.motion.interact"); case "lean_wall" -> tr("qiying.motion.lean_on_wall");
+            case "salute" -> tr("qiying.motion.salute"); case "repair" -> tr("qiying.motion.repair"); case "present" -> tr("qiying.motion.show"); case "sit" -> tr("qiying.motion.sit");
+            case "" -> tr("qiying.motion.none"); default -> value;
         };
     }
     private List<String> actionValues() {
@@ -235,151 +256,211 @@ final class NpcEditorScreen extends Screen {
         int count=(presets.length+columns-1)/columns;
         int cellH=(bottom-top-29)/count;
         int cellW=(gw-2*pad+gap)/columns;
-        workspacePanel(x,top,gw,bottom-top,"角色图鉴");
-        button(x+gw-56,top+3,48,16,"返回",this::onClose);
+        workspacePanel(x,top,gw,bottom-top,tr("qiying.preset.character_gallery"));
+        button(x+gw-56,top+3,48,16,tr("qiying.ui.back"),this::onClose);
         for(int i=0;i<presets.length;i++) {
             var preset=presets[i];
             int px=x+pad+(i%columns)*cellW, py=top+24+(i/columns)*cellH;
-            String caption=cellW<112?preset.name.replace("长耳精灵 · ","精灵").replace("机械师 · 奥托","机械师Ⅰ").replace("机械师 · 马可","机械师Ⅱ"):preset.name;
+            String caption=tr(preset.nameKey);
+            if(cellW<112) caption=net.minecraft.locale.Language.getInstance().getOrDefault(preset.nameKey+".short",caption);
             var tile=addRenderableWidget(RpgUi.portrait(px,py,cellW-gap,cellH-3,
                 (preset.geometry.equals(candidate)?"◆ ":"")+caption,()->tryModel(preset.geometry),
                 QiyingNpc.id(preset.portrait)));
-            tile.setTooltip(Tooltip.create(Component.literal(preset.name)));
+            tile.setTooltip(Tooltip.create(Component.literal(tr(preset.nameKey))));
         }
         preview(x+gw+4,x+w-2);
     }
     private void identity(boolean name) {
         row("",(p,yy)->{
-            workspaceLabel(p[0],yy+5,name?"名字":"称号");
-            workspaceField(p[0]+27,yy,p[1]-84,name?"名字":"称号",()->name?c.name:c.title,
+            workspaceLabel(p[0],yy+5,name?tr("qiying.home.name"):tr("qiying.home.title"));
+            workspaceField(p[0]+27,yy,p[1]-84,name?tr("qiying.home.name"):tr("qiying.home.title"),()->name?c.name:c.title,
                 v->{if(name)c.name=v;else c.title=v;},name?64:60)
-                .setTooltip(Tooltip.create(Component.literal("颜色码 &0–&9、&a–&f，&r 恢复默认色。示例：&6旅人")));
+                .setTooltip(Tooltip.create(Component.literal(tr("qiying.home.color_hint"))));
             boolean hidden=name?c.hideName:c.hideTitle;
-            button(p[0]+p[1]-54,yy,54,18,hidden?"◆ 已隐藏":"隐藏",()->{
+            button(p[0]+p[1]-54,yy,54,18,hidden?"◆ "+tr("qiying.home.hidden"):tr("qiying.home.hide"),()->{
                 if(name)c.hideName=!hidden;else c.hideTitle=!hidden; change(); relayout();
             });
         });
     }
+    private void skinControls() {
+        row("",(p,yy)->{
+            int labelWidth=Math.min(font.width(tr("qiying.home.player_id")),Math.max(30,p[1]-138));
+            int left=p[0]+labelWidth+6,right=p[0]+p[1];
+            addRenderableOnly((g,mx,my,t)->RpgUi.fit(g,tr("qiying.home.player_id"),p[0],yy+5,labelWidth,RpgUi.MUTED));
+            skinInput=addRenderableWidget(RpgUi.input(left,yy+1,right-left-99,17,tr("qiying.home.player_id")));
+            skinInput.setMaxLength(40);
+            skinInput.setValue(skinQuery);
+            skinInput.setTooltip(Tooltip.create(Component.literal(tr("qiying.home.skin_help"))));
+            skinInput.setResponder(s->{
+                skinQuery=s;updateSkinButtons();
+                if(skinInput.isFocused() && !s.isBlank()) status=tr("qiying.home.skin_preview");
+            });
+            skinFetch=button(right-96,yy,56,19,tr("qiying.home.get_skin"),this::fetchSkin);
+            skinReset=button(right-37,yy,37,19,tr("qiying.home.reset_skin"),()->{
+                cancelSkinRequest();
+                if(c.skin!=null) { c.skin=null; dummy=null; change(); }
+                skinInput.setValue("");
+                status=tr("qiying.home.restored_steve")+(dirty?tr("qiying.home.unsaved"):"");
+            });
+            skinReset.setTooltip(Tooltip.create(Component.literal(tr("qiying.home.clear_the_skin_and_restore_steve"))));
+            updateSkinButtons();
+        });
+    }
+    private void updateSkinButtons() {
+        if(skinInput==null) return;
+        skinInput.setEditable(skinRequest==null);
+        skinFetch.active=skinRequest==null && !skinQuery.isBlank();
+        skinFetch.setMessage(Component.literal(skinRequest==null?tr("qiying.home.get_skin"):tr("qiying.home.loading")));
+        skinReset.active=c.skin!=null || !skinQuery.isEmpty();
+    }
+    private void cancelSkinRequest() {
+        if(skinRequest==null) return;
+        var request=skinRequest;
+        skinRequest=null;
+        request.cancel(false);
+        status=tr("qiying.home.skin_request_canceled");
+        updateSkinButtons();
+    }
+    private void fetchSkin() {
+        if(saving || skinRequest!=null || skinQuery.isBlank()) return;
+        status=tr("qiying.home.skin_loading");
+        var request=NpcSkins.fetch(skinQuery.trim());
+        skinRequest=request;
+        updateSkinButtons();
+        request.whenCompleteAsync((skin,error)->{
+            if(skinRequest!=request || minecraft.screen!=this) return;
+            skinRequest=null;
+            if(error!=null) status=NpcSkins.error(error);
+            else {
+                if(!skin.equals(c.skin)) { c.skin=skin; dummy=null; change(); }
+                skinQuery=skin.name();
+                if(skinInput!=null) skinInput.setValue(skinQuery);
+                status=tr("qiying.home.skin_loaded", skin.name())+(dirty?tr("qiying.home.save_to_apply"):"");
+            }
+            updateSkinButtons();
+        },minecraft);
+    }
     private void home() {
         identity(true);identity(false);
         row("",(p,yy)->{
-            String[] keys={"preset","vanilla","geo"}, caps={"预设模型","注册生物","自定义模型"};
+            String[] keys={"preset","vanilla","geo"}, caps={tr("qiying.home.presets"),tr("qiying.home.mobs"),tr("qiying.home.custom_models")};
             for(int i=0;i<3;i++) {
                 int idx=i;
                 button(p[0]+i*p[1]/3,yy,p[1]/3-2,19,caps[i],()->pick(keys[idx]));
             }
         });
+        if("steve".equals(c.appearance)) skinControls();
         row("",(p,yy)->{
-            button(p[0],yy,p[1]/2-2,19,"刷新本地资源",()->{
-                status="正在重新加载资源";
-                minecraft.reloadResourcePacks().thenRunAsync(()->{status="已刷新本地资源";dummy=null;relayout();},minecraft);
+            button(p[0],yy,p[1]/2-2,19,tr("qiying.home.reload_local_assets"),()->{
+                status=tr("qiying.home.reloading_assets");
+                minecraft.reloadResourcePacks().thenRunAsync(()->{status=tr("qiying.home.local_assets_reloaded");dummy=null;relayout();},minecraft);
             });
-            button(p[0]+p[1]/2,yy,p[1]/2,19,"删除此 NPC",()->{
+            button(p[0]+p[1]/2,yy,p[1]/2,19,tr("qiying.home.delete_npc"),()->{
                 if(saving) return;
-                askDelete("永久移除当前 NPC「"+NpcText.plain(c.name)+"」并放弃未保存的编辑？原件或唯一实例将停止自然生成。其他实例保留。",()->{
+                askDelete(tr("qiying.home.remove_npc", NpcText.plain(c.name)),()->{
                     PacketDistributor.sendToServer(new NpcNetwork.ToServer("delete",entity,uuid,rev,""));
-                    status="正在移除 NPC";relayout();
+                    status=tr("qiying.home.removing_npc");relayout();
                 });
             });
         });
-        decimal("模型缩放 0.1–20",()->c.modelScale,v->c.modelScale=Math.clamp(v,.1,20));
-        if (c.appearance.equals("vanilla")) { field("生物编号",() -> c.vanilla,s -> c.vanilla=s,220); info("可选原版及其他模组注册的生物外观"); }
+        decimal(tr("qiying.home.scale_0_1_20"),()->c.modelScale,v->c.modelScale=Math.clamp(v,.1,20));
+        if (c.appearance.equals("vanilla")) { field(tr("qiying.home.entity_id"),() -> c.vanilla,s -> c.vanilla=s,220); info(tr("qiying.home.mob_help")); }
         if (c.appearance.equals("geo")) {
-            field("模型资源",() -> c.geometry,s -> c.geometry=s,220);
-            field("动画资源可留空",() -> c.animation,s -> c.animation=s,220); field("贴图资源可留空",() -> c.texture,s -> c.texture=s,220);
-            act("按模型名重新匹配",()->{NpcClient.associate(c,c.geometry); dummy=null; previewMotion=""; change(); relayout();});
-            act("候选贴图 · "+(c.texture.isBlank()?"未匹配":c.texture),()->pick("texture"));
-            act("候选动作文件 · "+(c.animation.isBlank()?"未匹配":c.animation),()->pick("animation"));
+            field(tr("qiying.home.model_file"),() -> c.geometry,s -> c.geometry=s,220);
+            field(tr("qiying.home.animation_opt"),() -> c.animation,s -> c.animation=s,220); field(tr("qiying.home.texture_opt"),() -> c.texture,s -> c.texture=s,220);
+            act(tr("qiying.home.match_by_model_name"),()->{NpcClient.associate(c,c.geometry); dummy=null; previewMotion=""; change(); relayout();});
+            act(tr("qiying.home.texture")+" · "+(c.texture.isBlank()?tr("qiying.home.no_match"):c.texture),()->pick("texture"));
+            act(tr("qiying.home.animation_file")+" · "+(c.animation.isBlank()?tr("qiying.home.no_match"):c.animation),()->pick("animation"));
         }
 
 
-        decimal("名牌偏移（格）",()->c.nameOffset,v->c.nameOffset=v);
-        info("自动贴合模型高度，正数上移，负数下移");
-        flag("显示 Boss 血条",() -> c.boss,v -> c.boss=v);
-        cycle("血条颜色",() -> c.color,v -> c.color=v,new String[]{"PURPLE","PINK","BLUE","RED","GREEN","YELLOW","WHITE"},new String[]{"紫","粉","蓝","红","绿","黄","白"});
+        decimal(tr("qiying.home.name_tag_offset"),()->c.nameOffset,v->c.nameOffset=v);
+        info(tr("qiying.home.offset_help"));
+        flag(tr("qiying.home.boss_bar"),() -> c.boss,v -> c.boss=v);
+        cycle(tr("qiying.home.bar_color"),() -> c.color,v -> c.color=v,new String[]{"PURPLE","PINK","BLUE","RED","GREEN","YELLOW","WHITE"},new String[]{tr("qiying.color.purple"),tr("qiying.color.pink"),tr("qiying.color.blue"),tr("qiying.color.red"),tr("qiying.color.green"),tr("qiying.color.yellow"),tr("qiying.color.white")});
     }
     private void statForm() {
-        act("＋ 添加属性   "+c.attributes.size()+" / 32",()->{
+        act("＋ "+tr("qiying.ai.add_attribute")+"   "+c.attributes.size()+" / 32",()->{
             if(c.attributes.size()>=32) return;
             c.attributes.add(new NpcConfig.Stat());change();page=Integer.MAX_VALUE;relayout();
         });
-        info("属性 ID  /  加成值  /  类型。数值 +3 增加 3 点，百分比 20 增加 20%。");
+        info(tr("qiying.ai.attribute_help"));
         for(var stat:c.attributes) row("",(p,yy)->{
             int l=p[0], end=l+p[1], dw=Math.clamp(p[1]/5,53,110), idWidth=p[1]-dw-105;
-            var id=workspaceField(l,yy,idWidth,"属性 ID",()->stat.id,v->stat.id=v,220);
-            id.setTooltip(Tooltip.create(Component.literal("例如 minecraft:generic.attack_damage。负数为减益。")));
-            var value=workspaceField(l+idWidth+3,yy,dw,"加成值",()->Double.toString(stat.value),v->{
+            var id=workspaceField(l,yy,idWidth,tr("qiying.ai.attribute_id"),()->stat.id,v->stat.id=v,220);
+            id.setTooltip(Tooltip.create(Component.literal(tr("qiying.ai.attribute_example"))));
+            var value=workspaceField(l+idWidth+3,yy,dw,tr("qiying.ai.amount"),()->Double.toString(stat.value),v->{
                 try {stat.value=Double.parseDouble(v);}catch(NumberFormatException ignored){stat.value=0;}
             },14);
             value.setFilter(v->v.matches("-?[0-9]*([.][0-9]*)?"));
-            button(end-98,yy,54,18,stat.percent?"百分比 %":"数值 +",()->{stat.percent=!stat.percent;change();relayout();});
-            button(end-41,yy,41,18,"删除",()->askDelete("移除属性「"+stat.id+"」？",()->{c.attributes.remove(stat);change();relayout();}));
+            button(end-98,yy,54,18,stat.percent?tr("qiying.ai.percent"):tr("qiying.ai.flat"),()->{stat.percent=!stat.percent;change();relayout();});
+            button(end-41,yy,41,18,tr("qiying.ai.delete"),()->askDelete(tr("qiying.ai.remove_attribute", stat.id),()->{c.attributes.remove(stat);change();relayout();}));
         });
     }
     private void ai() {
-        cycle("伤害保护",()->c.protection,v->c.protection=v,new String[]{"NORMAL","INVINCIBLE","PLAYERS"},
-            new String[]{"正常","无敌","无法被玩家攻击"});
-        cycle("碰撞推动",()->c.pushing,v->c.pushing=v,new String[]{"ALL","EXCEPT_PLAYERS","NONE"},
-            new String[]{"允许推动","禁止玩家推动","禁止所有推动"});
-        act("自定义属性 · "+c.attributes.size()+" 项  ›",()->nav(()->editingStats=true));
-        flag("允许自由旋转",()->c.rotate,v->c.rotate=v);
+        cycle(tr("qiying.ai.protection"),()->c.protection,v->c.protection=v,new String[]{"NORMAL","INVINCIBLE","PLAYERS"},
+            new String[]{tr("qiying.ai.normal"),tr("qiying.ai.invincible"),tr("qiying.ai.immune_to_players")});
+        cycle(tr("qiying.ai.pushing"),()->c.pushing,v->c.pushing=v,new String[]{"ALL","EXCEPT_PLAYERS","NONE"},
+            new String[]{tr("qiying.ai.allow"),tr("qiying.ai.block_players"),tr("qiying.ai.push_none")});
+        act(tr("qiying.ai.custom_attributes")+" · "+c.attributes.size()+" "+tr("qiying.ai.entries")+"  ›",()->nav(()->editingStats=true));
+        flag(tr("qiying.ai.free_rotation"),()->c.rotate,v->c.rotate=v);
         if(!c.rotate) {
-            decimal("固定朝向（度）",()->c.yaw,v->c.yaw=v);
+            decimal(tr("qiying.ai.fixed_angle"),()->c.yaw,v->c.yaw=v);
             row("",(p,yy)->{
-                String[] names={"南 0°","西 90°","北 180°","东 -90°"};
+                String[] names={tr("qiying.ai.s_0"),tr("qiying.ai.w_90"),tr("qiying.ai.n_180"),tr("qiying.ai.e_90")};
                 for(int i=0;i<4;i++) {
                     int index=i;
                     button(p[0]+p[1]*i/4,yy,p[1]/4-2,19,names[i],()->{c.yaw=index==3?-90:index*90;change();relayout();});
                 }
             });
         }
-        flag("回归原位",()->c.returnHome,v->c.returnHome=v);
-        flag("免疫拴绳",()->c.leashImmune,v->c.leashImmune=v);
-        flag("对话面对玩家",()->c.facePlayer,v->c.facePlayer=v);
-        cycle("生物类型",() -> c.creature,s -> c.creature=s,new String[]{"NORMAL","UNDEAD","ARTHROPOD","AQUATIC","ILLAGER"},new String[]{"普通","亡灵","节肢","水生","灾厄"});
-        flag("免疫药水效果",() -> c.noEffects,v -> c.noEffects=v); flag("免疫方块窒息",() -> c.noSuffocate,v -> c.noSuffocate=v); flag("日照燃烧",() -> c.sunburn,v -> c.sunburn=v);
-        decimal("最大生命值",() -> c.health,v -> c.health=v); decimal("攻击伤害",() -> c.damage,v -> c.damage=v); decimal("每秒攻击次数",() -> c.attacks,v -> c.attacks=v);
-        decimal("攻击距离",() -> c.range,v -> c.range=v); decimal("移动速度",() -> c.speed,v -> c.speed=v);
-        cycle("移动方式",() -> c.movement,v -> c.movement=v,new String[]{"GROUND","FLY","BOTH"},new String[]{"步行","飞行","步行与飞行"});
-        flag("主动攻击敌对目标",() -> c.aggressive,v -> c.aggressive=v); flag("允许重生",() -> c.respawn,v -> c.respawn=v); num("重生冷却 秒",() -> c.cooldown,v -> c.cooldown=v);
+        flag(tr("qiying.ai.return_home"),()->c.returnHome,v->c.returnHome=v);
+        flag(tr("qiying.ai.ignore_leads"),()->c.leashImmune,v->c.leashImmune=v);
+        flag(tr("qiying.ai.face_speaker"),()->c.facePlayer,v->c.facePlayer=v);
+        cycle(tr("qiying.ai.mob_type"),() -> c.creature,s -> c.creature=s,new String[]{"NORMAL","UNDEAD","ARTHROPOD","AQUATIC","ILLAGER"},new String[]{tr("qiying.ai.regular"),tr("qiying.ai.undead"),tr("qiying.ai.arthropod"),tr("qiying.ai.aquatic"),tr("qiying.ai.illager")});
+        flag(tr("qiying.ai.effect_immunity"),() -> c.noEffects,v -> c.noEffects=v); flag(tr("qiying.ai.no_suffocation"),() -> c.noSuffocate,v -> c.noSuffocate=v); flag(tr("qiying.ai.burn_in_sunlight"),() -> c.sunburn,v -> c.sunburn=v);
+        decimal(tr("qiying.ai.max_health"),() -> c.health,v -> c.health=v); decimal(tr("qiying.ai.attack_damage"),() -> c.damage,v -> c.damage=v); decimal(tr("qiying.ai.attacks_sec"),() -> c.attacks,v -> c.attacks=v);
+        decimal(tr("qiying.ai.attack_range"),() -> c.range,v -> c.range=v); decimal(tr("qiying.ai.move_speed"),() -> c.speed,v -> c.speed=v);
+        cycle(tr("qiying.ai.movement"),() -> c.movement,v -> c.movement=v,new String[]{"GROUND","FLY","BOTH"},new String[]{tr("qiying.ai.walk"),tr("qiying.ai.fly"),tr("qiying.ai.walk_and_fly")});
+        flag(tr("qiying.ai.attack_enemies"),() -> c.aggressive,v -> c.aggressive=v); flag(tr("qiying.ai.respawn"),() -> c.respawn,v -> c.respawn=v); num(tr("qiying.ai.respawn_delay_s"),() -> c.cooldown,v -> c.cooldown=v);
         if (c.appearance.equals("vanilla")) {
-            act("预览实体行走动作",() -> { previewMotion=previewMotion.equals("walk")?"":"walk"; });
-            info("实体原生动作由对应渲染器控制");
+            act(tr("qiying.ai.preview_walking"),() -> { previewMotion=previewMotion.equals("walk")?"":"walk"; });
+            info(tr("qiying.ai.mob_animations_use_the_mob_s"));
         } else {
-            act("多选待机 · "+NpcConfig.sequence(c.idle).size()+" / 8  "+c.idle,() -> pick("idle"));
-            num("播放间隔（秒）",()->c.idleSeconds,v->c.idleSeconds=Math.clamp(v,0,3600));
-            info("0 为循环，多选时每 5 秒切换。正数按间隔依次播放。");
-            act("选择移动动画 · "+c.walk,() -> pick("walk"));
-            act("选择攻击动画 · "+display(c.attackClip()),()->pick("attack"));
-            act("骑乘 / 坐下 · "+(c.ridingClip().isEmpty()?"沿用待机":c.ridingClip()),()->pick("ride"));
-            act("仅预览动画",() -> pick("preview"));
+            act(tr("qiying.ai.idle_animations")+" · "+NpcConfig.sequence(c.idle).size()+" / 8  "+c.idle,() -> pick("idle"));
+            num(tr("qiying.ai.interval_s"),()->c.idleSeconds,v->c.idleSeconds=Math.clamp(v,0,3600));
+            info(tr("qiying.ai.idle_help"));
+            act(tr("qiying.ai.move_animation")+" · "+c.walk,() -> pick("walk"));
+            act(tr("qiying.ai.attack_animation")+" · "+display(c.attackClip()),()->pick("attack"));
+            act(tr("qiying.ai.ride_sit")+" · "+(c.ridingClip().isEmpty()?tr("qiying.ai.use_idle"):c.ridingClip()),()->pick("ride"));
+            act(tr("qiying.ai.preview_only"),() -> pick("preview"));
         }
     }
     private void inventory() {
         if (loot >= 0 && loot < c.loot.size()) {
-            var l = c.loot.get(loot); act("‹ 返回物品栏",() -> nav(() -> loot=-1));
-            inventoryField("物品编号",()->l.item,v->l.item=v,n->l.count=n); num("数量",() -> l.count,v -> l.count=v); num("掉落概率 %",() -> l.chance,v -> l.chance=v);
-            num("抽选权重",() -> l.weight,v -> l.weight=v); info("权重为零时，此条目独立判定概率"); act("删除掉落项",()->askDelete("确认删除掉落项「"+itemLabel(l.item)+"」？",()->nav(()->{c.loot.remove(loot);loot=-1;change();}))); return;
+            var l = c.loot.get(loot); act("‹ "+tr("qiying.ai.back_to_gear"),() -> nav(() -> loot=-1));
+            inventoryField(tr("qiying.gear.item_id"),()->l.item,v->l.item=v,n->l.count=n); num(tr("qiying.gear.count"),() -> l.count,v -> l.count=v); num(tr("qiying.gear.drop_chance"),() -> l.chance,v -> l.chance=v);
+            num(tr("qiying.gear.weight"),() -> l.weight,v -> l.weight=v); info(tr("qiying.gear.zero_weight_rolls_this_drop_independently")); act(tr("qiying.gear.delete_drop"),()->askDelete(tr("qiying.gear.confirm_drop", itemLabel(l.item)),()->nav(()->{c.loot.remove(loot);loot=-1;change();}))); return;
         }
-        inventoryField("头部装备",()->c.head,v->c.head=v,null);
-        inventoryField("胸部装备",()->c.chest,v->c.chest=v,null);
-        inventoryField("腿部装备",()->c.legs,v->c.legs=v,null);
-        inventoryField("脚部装备",()->c.feet,v->c.feet=v,null);
+        inventoryField(tr("qiying.gear.head"),()->c.head,v->c.head=v,null);
+        inventoryField(tr("qiying.gear.chest"),()->c.chest,v->c.chest=v,null);
+        inventoryField(tr("qiying.gear.legs"),()->c.legs,v->c.legs=v,null);
+        inventoryField(tr("qiying.gear.feet"),()->c.feet,v->c.feet=v,null);
         handItem(false);
         handItem(true);
-        flag("掉落表开关",() -> c.drops,v -> c.drops=v); num("掉落经验",() -> c.deathXp,v -> c.deathXp=v); num("加权抽取次数",() -> c.lootRolls,v -> c.lootRolls=v);
-        if (c.loot.size()<24) act("＋ 添加掉落项",() -> nav(() -> { c.loot.add(new NpcConfig.Loot()); loot=c.loot.size()-1; change(); }));
+        flag(tr("qiying.gear.enable_drops"),() -> c.drops,v -> c.drops=v); num(tr("qiying.gear.xp_dropped"),() -> c.deathXp,v -> c.deathXp=v); num(tr("qiying.gear.weighted_rolls"),() -> c.lootRolls,v -> c.lootRolls=v);
+        if (c.loot.size()<24) act("＋ "+tr("qiying.gear.add_drop"),() -> nav(() -> { c.loot.add(new NpcConfig.Loot()); loot=c.loot.size()-1; change(); }));
         for (int i=0;i<c.loot.size();i++) {
             int idx=i; var item=c.loot.get(i);
-            act("编辑掉落 · "+itemLabel(item.item)+" × "+item.count,() -> nav(() -> loot=idx));
+            act(tr("qiying.gear.edit_drop")+" · "+itemLabel(item.item)+" × "+item.count,() -> nav(() -> loot=idx));
         }
     }
     private void handItem(boolean left) {
         row("",(p,yy)->{
             int label=Math.min(101,p[1]/3);
-            button(p[0],yy,label,18,left?"副手姿势":"主手姿势",()->showHand(left))
-                .setTooltip(Tooltip.create(Component.literal("调整手持物品的 XYZ 偏移和旋转角度")));
-            itemField(p[0]+label+3,yy,p[1]-label-3,left?"副手物品":"主手物品",
+            button(p[0],yy,label,18,left?tr("qiying.gear.offhand_pose"):tr("qiying.gear.main_hand_pose"),()->showHand(left))
+                .setTooltip(Tooltip.create(Component.literal(tr("qiying.gear.adjust_the_held_item_s_xyz"))));
+            itemField(p[0]+label+3,yy,p[1]-label-3,left?tr("qiying.gear.offhand_item"):tr("qiying.gear.main_hand_item"),
                 ()->left?c.off:c.main,value->{if(left)c.off=value;else c.main=value;},null,false,false);
         });
     }
@@ -399,28 +480,28 @@ final class NpcEditorScreen extends Screen {
         int row=top+5;
         for(int i=0;i<2;i++) {
             boolean secondary=i==1;
-            button(left+i*(half+4),row,half,18,(offhand==secondary?"◆ ":"")+(secondary?"副手":"主手"),
+            button(left+i*(half+4),row,half,18,(offhand==secondary?"◆ ":"")+(secondary?tr("qiying.gear.offhand"):tr("qiying.gear.main_hand")),
                 ()->showHand(secondary));
         }
         row+=step;
-        itemField(left,row,inner,offhand?"副手物品":"主手物品",()->offhand?c.off:c.main,
+        itemField(left,row,inner,offhand?tr("qiying.gear.offhand_item"):tr("qiying.gear.main_hand_item"),()->offhand?c.off:c.main,
             value->{if(offhand)c.off=value;else c.main=value;},null,false,false);
         row+=step;
         int header=row+(step-9)/2;
         addRenderableOnly((g,mx,my,t)->{
-            RpgUi.center(g,"偏移（像素）",left+half/2,header,GOLD);
-            RpgUi.center(g,"旋转（度）",left+half+4+half/2,header,GOLD);
+            RpgUi.center(g,tr("qiying.gear.offset_px"),left+half/2,header,GOLD);
+            RpgUi.center(g,tr("qiying.gear.rotation"),left+half+4+half/2,header,GOLD);
         });
         var grip=c.handPose(offhand);
         float[] values={grip.x(),grip.y(),grip.z(),grip.rx(),grip.ry(),grip.rz()};
         for(int i=0;i<6;i++) handAxis(left+(i/3)*(half+4),row+(i%3+1)*step,half,values,i);
         row+=4*step;
-        button(left,row,half,18,"还原本手",()->{
+        button(left,row,half,18,tr("qiying.gear.reset_hand"),()->{
             c.handPose(offhand,null);change();relayout();
-        }).setTooltip(Tooltip.create(Component.literal("只将当前手的偏移和角度归零，保留物品")));
-        button(left+half+4,row,half,18,"正面视角",()->{handYaw=handPitch=0;handZoom=1;});
-        if(bottom-row>=38) workspaceLabel(left,row+24,inner>=235?"正方向  X 向右   Y 向上   Z 向前  ·  16 像素/格":"正方向  X 向右   Y 向上   Z 向前");
-        if(bottom-row>=54) workspaceLabel(left,row+40,"按住 Shift 点击加减可微调");
+        }).setTooltip(Tooltip.create(Component.literal(tr("qiying.gear.reset_only_this_hand_s_offset"))));
+        button(left+half+4,row,half,18,tr("qiying.gear.front_view"),()->{handYaw=handPitch=0;handZoom=1;});
+        if(bottom-row>=38) workspaceLabel(left,row+24,inner>=235?tr("qiying.gear.x_right_y_up_z_forward"):tr("qiying.gear.direction"));
+        if(bottom-row>=54) workspaceLabel(left,row+40,tr("qiying.gear.shift_click_or_for_fine_adjustments"));
         handPreview(x+formW+5,x+w-2,top,bottom);
     }
     private void handAxis(int left,int top,int width,float[] values,int i) {
@@ -430,13 +511,13 @@ final class NpcEditorScreen extends Screen {
         int bw=width<110?14:18;
         int boxWidth=width-17-2*bw;
         workspaceLabel(left+1,top+5,axis);
-        var box=workspaceField(left+14+bw,top,boxWidth,(angle?"旋转":"偏移")+axis,()->handNumber(values[i]),s->{
+        var box=workspaceField(left+14+bw,top,boxWidth,(angle?tr("qiying.gear.rotate"):tr("qiying.gear.offset"))+axis,()->handNumber(values[i]),s->{
             values[i]=s.isEmpty() || s.equals("-") || s.equals(".") || s.equals("-.") ? 0 : Float.parseFloat(s);
             c.handPose(offhand,new NpcConfig.HandPose(values[0],values[1],values[2],values[3],values[4],values[5]));
         },10);
         box.setFilter(s->s.matches("-?\\d{0,3}(\\.\\d{0,5})?") && (s.length()<=1 || s.equals("-.") || Math.abs(Float.parseFloat(s))<=limit));
-        String hint=angle?"旋转角度（度）":"偏移（像素） · 正值向"+("右上前".charAt(i));
-        box.setTooltip(Tooltip.create(Component.literal(axis+" 轴"+hint+"，范围 ±"+limit)));
+        String hint=angle?tr("qiying.gear.rotation_degrees"):tr("qiying.gear.positive_direction", switch(i) { case 0->tr("qiying.gear.right"); case 1->tr("qiying.gear.up"); default->tr("qiying.gear.forward"); });
+        box.setTooltip(Tooltip.create(Component.literal(tr("qiying.gear.axis", axis, hint, limit))));
         box.setTooltipDelay(java.time.Duration.ofMillis(850));
         for(int sign:new int[]{-1,1}) {
             int pos=sign<0?left+12:left+width-bw-1;
@@ -444,7 +525,7 @@ final class NpcEditorScreen extends Screen {
                 float delta=angle?(hasShiftDown()?1:5):(hasShiftDown()?.1f:1);
                 float value=Math.clamp(values[i]+sign*delta,-limit,limit);
                 box.setValue(handNumber(value));
-            }).setTooltip(Tooltip.create(Component.literal(angle?"每次 5°，按住 Shift 调 1°":"每次 1 像素，按住 Shift 调 0.1 像素")));
+            }).setTooltip(Tooltip.create(Component.literal(angle?tr("qiying.gear.5_per_step_1_with_shift"):tr("qiying.gear.1_px_per_step_0_1"))));
         }
     }
     private static String handNumber(float value) {
@@ -479,7 +560,7 @@ final class NpcEditorScreen extends Screen {
                     new org.joml.Vector3f(0,size.height()/2,0),com.mojang.math.Axis.ZP.rotationDegrees(180).mul(tilt),tilt,dummy);
                 g.disableScissor();
                 g.pose().popPose();
-                RpgUi.center(g,r-l<116?"拖动 · 缩放":"拖动旋转 · 滚轮缩放",(l+r)/2,bottom-13,RpgUi.MINT);
+                RpgUi.center(g,r-l<116?tr("qiying.gear.drag_zoom"):tr("qiying.gear.drag_to_rotate_scroll_to_zoom"),(l+r)/2,bottom-13,RpgUi.MINT);
             }
         });
     }
@@ -487,9 +568,9 @@ final class NpcEditorScreen extends Screen {
         return editingHands && picker.isEmpty() && confirm==null && mx>=x+formW+5 && mx<x+w-2 && my>=y+37 && my<height-32;
     }
     private String itemLabel(String value) {
-        if(value.isBlank()) return "未选择";
+        if(value.isBlank()) return tr("qiying.gear.not_selected");
         var stack=RewardItems.parse(minecraft.level.registryAccess(),value);
-        if(stack.isEmpty()) return "无效物品";
+        if(stack.isEmpty()) return tr("qiying.gear.invalid_item");
         String name=stack.getHoverName().getString().replace('\n',' ').replace('\r',' ');
         return font.width(name)>176?font.plainSubstrByWidth(name,166)+"…":name;
     }
@@ -504,7 +585,19 @@ final class NpcEditorScreen extends Screen {
         addRenderableWidget(box); return box;
     }
     private void workspaceLabel(int px,int py,String text) {
-        addRenderableOnly((g,mx,my,t) -> g.drawString(font,text,px,py,RpgUi.MUTED,false));
+        workspaceLabel(px,py,text,x+w-9-px);
+    }
+    private void workspaceLabel(int px,int py,String text,int max) {
+        addRenderableOnly((g,mx,my,t) -> {
+            RpgUi.fit(g,text,px,py,max,RpgUi.MUTED);
+            if(font.width(text)>max && mx>=px && mx<px+max && my>=py-3 && my<py+12)
+                setTooltipForNextRenderPass(Component.literal(text));
+        });
+    }
+    private int fieldLabel(int px,int py,String text,int available) {
+        int span=Math.min(font.width(text)+6,Math.max(12,available-32));
+        workspaceLabel(px,py+5,text,span-4);
+        return span;
     }
     private boolean dialogueSettings, showOptions;
     private int taskPart;
@@ -519,28 +612,28 @@ final class NpcEditorScreen extends Screen {
     private boolean dirty;
 
     private void ask(String message,Runnable operation) {
-        confirmLabel="确认";
+        confirmLabel=tr("qiying.dialog.confirm");
         confirmMessage=message;confirm=operation;relayout();
     }
     private void askDelete(String message,Runnable operation) {
-        confirmLabel="确认删除";
+        confirmLabel=tr("qiying.dialog.confirm_delete");
         confirmMessage=message;confirm=operation;relayout();
     }
     private void confirmation() {
         int pw=Math.min(w-16,430),px=(width-pw)/2;
         var lines=font.split(Component.literal(confirmMessage),pw-18);
         int ph=Math.max(94,64+lines.size()*11),py=(height-ph)/2;
-        workspacePanel(px,py,pw,ph,"请确认");
+        workspacePanel(px,py,pw,ph,tr("qiying.dialog.please_confirm"));
         addRenderableOnly((g,mx,my,t)->{
             for(int i=0;i<lines.size();i++) g.drawString(font,lines.get(i),px+9,py+27+i*11,RpgUi.TEXT,false);
         });
-        button(px+9,py+ph-28,pw/2-12,19,"取消",()->{confirm=null;relayout();});
+        button(px+9,py+ph-28,pw/2-12,19,tr("qiying.dialog.cancel"),()->{confirm=null;relayout();});
         button(px+pw/2+3,py+ph-28,pw/2-12,19,confirmLabel,()->{var run=confirm;confirm=null;run.run();});
     }
     @Override public void onClose() {
         if(confirm!=null) {confirm=null;relayout();return;}
         if(renameDraft!=null) {renameDraft=null;relayout();return;}
-        if(!picker.isEmpty()) {if(audioPicker() || multiOffer()!=null)status=dirty?"有未保存的改动":"";resetPicker();relayout();return;}
+        if(!picker.isEmpty()) {if(audioPicker() || multiOffer()!=null)status=dirty?tr("qiying.ui.unsaved"):"";resetPicker();relayout();return;}
         if(editingHands) {editingHands=draggingHands=false;dummy=null;relayout();return;}
         if(questDisplay || choosingType || editingStats || openingRules) {questDisplay=choosingType=editingStats=openingRules=false;page=0;relayout();return;}
         if(managingChapters) {managingChapters=false;relayout();return;}
@@ -548,19 +641,19 @@ final class NpcEditorScreen extends Screen {
         if(condition!=null || goalEdit!=null || effects!=null) { condition=null;goalEdit=null;effects=null;page=0;relayout();return; }
         if(rewardEdit!=null) {rewardEdit=null;if(tab==3) effects=c.dialogue.get(node).options.get(opt);page=0;relayout();return;}
         if(dialogueSettings) {dialogueSettings=false;trade=-1;page=0;relayout();return;}
-        if(dirty) ask("还有未保存的改动，确认放弃并关闭编辑器？",super::onClose);
+        if(dirty) ask(tr("qiying.dialog.discard"),super::onClose);
         else super.onClose();
     }
     private void renameScreen() {
         boolean task=tab==4;
         String old=task?c.quests.get(quest).id:c.dialogue.get(node).id;
         int px=x+8,py=height/2-58,pw=w-16;
-        workspacePanel(px,py,pw,126,task?"修改任务编号":"修改段落编号");
-        workspaceField(px+10,py+28,pw-20,"新编号",()->renameDraft,v->renameDraft=v,48);
-        workspaceLabel(px+10,py+54,"使用小写字母、数字、点、横线或下划线");
-        workspaceLabel(px+10,py+69,task?"同步更新全局引用，保留玩家进度。":"开场和选项跳转将同步更新。");
-        button(px+10,py+96,pw/2-13,19,"取消",()->{renameDraft=null;relayout();});
-        button(px+pw/2+3,py+96,pw/2-13,19,"应用编号",()->{
+        workspacePanel(px,py,pw,126,task?tr("qiying.dialog.change_quest_id"):tr("qiying.dialog.change_node_id"));
+        workspaceField(px+10,py+28,pw-20,tr("qiying.dialog.new_id"),()->renameDraft,v->renameDraft=v,48);
+        workspaceLabel(px+10,py+54,tr("qiying.dialog.use_lowercase_letters_numbers_dots_hyphens"));
+        workspaceLabel(px+10,py+69,task?tr("qiying.dialog.updates_all_references_and_keeps_player"):tr("qiying.dialog.openings_and_choice_links_update_automatically"));
+        button(px+10,py+96,pw/2-13,19,tr("qiying.dialog.cancel"),()->{renameDraft=null;relayout();});
+        button(px+pw/2+3,py+96,pw/2-13,19,tr("qiying.dialog.apply_id"),()->{
             String error=NpcEdits.rename(c,task,old,renameDraft.trim());
             if(!error.isEmpty()) {status=error;return;}
             renameDraft=null;change();relayout();
@@ -575,9 +668,9 @@ final class NpcEditorScreen extends Screen {
         addRenderableWidget(longText);
     }
     private String chapterName(String id) {
-        if(id.equals(QuestCatalog.ALL)) return "全部章节";
+        if(id.equals(QuestCatalog.ALL)) return tr("qiying.chapter.all_chapters");
         for(var ch:chapters) if(ch.id.equals(id)) return ch.title;
-        return "未分章";
+        return tr("qiying.chapter.unassigned");
     }
     private void showChapter(String id) {
         chapterFilter=id;
@@ -595,14 +688,14 @@ final class NpcEditorScreen extends Screen {
         int top=y+39,bottom=height-33;
         directoryWidth=Math.clamp(w/4,96,176);
         int left=x+6,bw=directoryWidth-12,right=x+directoryWidth+5,pw=x+w-right;
-        workspacePanel(x,top,directoryWidth,bottom-top,"章节  "+chapters.size());
-        button(left,top+24,bw,18,"＋ 新建章节",()->{
+        workspacePanel(x,top,directoryWidth,bottom-top,tr("qiying.chapter.chapter")+"  "+chapters.size());
+        button(left,top+24,bw,18,"＋ "+tr("qiying.chapter.new_chapter"),()->{
             var ch=new QuestCatalog.Chapter();
             int next=chapters.size()+1;
             var used=new HashSet<String>();
             chapters.forEach(group->used.add(group.title));
-            while(used.contains("第 "+next+" 章")) next++;
-            ch.title="第 "+next+" 章";
+            while(used.contains(tr("qiying.chapter.number", next))) next++;
+            ch.title=tr("qiying.chapter.number", next);
             chapters.add(ch);chapterIndex=chapterScroll=chapters.size()-1;
             change();relayout();
         }).active=chapters.size()<QuestCatalog.MAX_CHAPTERS;
@@ -614,29 +707,29 @@ final class NpcEditorScreen extends Screen {
         }
         button(left,bottom-24,bw/2-1,18,"↑",()->{chapterScroll-=per;relayout();}).active=chapterScroll>0;
         button(left+bw/2+1,bottom-24,bw/2-1,18,"↓",()->{chapterScroll+=per;relayout();}).active=chapterScroll+per<chapters.size();
-        workspacePanel(right,top,pw,bottom-top,bottom-top>=156?"章节管理":"");
+        workspacePanel(right,top,pw,bottom-top,bottom-top>=156?tr("qiying.chapter.chapters"):"");
         int l=right+7,b=pw-14,half=(b-3)/2;
-        button(l+b-68,top+2,68,16,"返回任务",this::onClose);
+        button(l+b-68,top+2,68,16,tr("qiying.chapter.back_to_quests"),this::onClose);
         if(chapters.isEmpty()) {
-            workspaceLabel(l,top+34,"点击「新建章节」开始编排。");
-            workspaceLabel(l,top+51,"不设前置时可自由接取。");
+            workspaceLabel(l,top+34,tr("qiying.chapter.empty"));
+            workspaceLabel(l,top+51,tr("qiying.chapter.no_prerequisite_allows_free_access"));
             return;
         }
         var ch=chapters.get(chapterIndex);
-        workspaceLabel(l,top+30,"名称");
-        workspaceField(l+27,top+24,b-27,"章节名称",()->ch.title,v->ch.title=v,48);
-        button(l,top+46,b,18,ch.prerequisite.isEmpty()?"前置章节 · 无（自由接取）":"前置章节 · "+chapterName(ch.prerequisite),()->pick("prerequisite"))
-            .setTooltip(Tooltip.create(Component.literal("每位玩家需自行交付前置章节的全部任务。空的前置章节暂不解锁后续章节。")));
-        button(l,top+68,half,18,"上移",()->moveChapter(-1)).active=chapterIndex>0;
-        button(l+half+3,top+68,half,18,"下移",()->moveChapter(1)).active=chapterIndex+1<chapters.size();
+        workspaceLabel(l,top+30,tr("qiying.chapter.name"));
+        workspaceField(l+27,top+24,b-27,tr("qiying.chapter.chapter_name"),()->ch.title,v->ch.title=v,48);
+        button(l,top+46,b,18,ch.prerequisite.isEmpty()?tr("qiying.chapter.prerequisite_none_open"):tr("qiying.chapter.prerequisite")+" · "+chapterName(ch.prerequisite),()->pick("prerequisite"))
+            .setTooltip(Tooltip.create(Component.literal(tr("qiying.chapter.prerequisite_help"))));
+        button(l,top+68,half,18,tr("qiying.chapter.up"),()->moveChapter(-1)).active=chapterIndex>0;
+        button(l+half+3,top+68,half,18,tr("qiying.chapter.down"),()->moveChapter(1)).active=chapterIndex+1<chapters.size();
         long count=c.quests.stream().filter(q->q.chapter.equals(ch.id)).count();
-        button(l,top+90,b,18,"查看本章任务 · "+count+"  ›",()->showChapter(ch.id));
-        if(bottom-top>=156) button(l,top+111,b,18,"章节完成牌匾 · "+(ch.plaque?"开启":"关闭"),()->{ch.plaque=!ch.plaque;change();relayout();});
-        else button(l,top+2,b-71,16,"完成牌匾 · "+(ch.plaque?"开启":"关闭"),()->{ch.plaque=!ch.plaque;change();relayout();});
-        button(l,bottom-24,half,18,"全部任务",()->showChapter(QuestCatalog.ALL));
-        button(l+half+3,bottom-24,half,18,"删除章节",()->{
-            if(chapters.stream().anyMatch(it->it.prerequisite.equals(ch.id))) {status="请先解除其他章节的前置引用";return;}
-            askDelete("删除章节「"+ch.title+"」？本章的 "+count+" 个任务将移至「未分章」，任务内容和玩家进度都会保留。",()->{
+        button(l,top+90,b,18,tr("qiying.chapter.view_chapter_quests")+" · "+count+"  ›",()->showChapter(ch.id));
+        if(bottom-top>=156) button(l,top+111,b,18,tr("qiying.chapter.chapter_completion_banner")+" · "+(ch.plaque?tr("qiying.ui.on"):tr("qiying.disguise.off")),()->{ch.plaque=!ch.plaque;change();relayout();});
+        else button(l,top+2,b-71,16,tr("qiying.chapter.completion_banner")+" · "+(ch.plaque?tr("qiying.ui.on"):tr("qiying.disguise.off")),()->{ch.plaque=!ch.plaque;change();relayout();});
+        button(l,bottom-24,half,18,tr("qiying.chapter.all_quests"),()->showChapter(QuestCatalog.ALL));
+        button(l+half+3,bottom-24,half,18,tr("qiying.chapter.delete_chapter"),()->{
+            if(chapters.stream().anyMatch(it->it.prerequisite.equals(ch.id))) {status=tr("qiying.chapter.remove_this_chapter_as_a_prerequisite");return;}
+            askDelete(tr("qiying.chapter.remove", ch.title, count),()->{
                 chapters.remove(ch);chapterIndex=Math.max(0,chapterIndex-1);
                 for(var q:c.quests) if(q.chapter.equals(ch.id)) q.chapter="";
                 if(chapterFilter.equals(ch.id)) chapterFilter=QuestCatalog.ALL;
@@ -653,11 +746,11 @@ final class NpcEditorScreen extends Screen {
             if(!indices.contains(quest)) {quest=indices.isEmpty()?-1:indices.getFirst();taskPart=goalScroll=0;}
         }
         int size=task?indices.size():c.dialogue.size();
-        workspacePanel(x,top,dw,bottom-top,task?"":"段落  "+size+"/24");
+        workspacePanel(x,top,dw,bottom-top,task?"":tr("qiying.dialogue.node")+"  "+size+"/24");
         if(task) button(left,top+2,bw,17,chapterName(chapterFilter)+" ▾",()->pick("chapterFilter"));
-        button(left,top+24,bw,18,task?"＋ 新建任务":"＋ 新建段落",()->{
+        button(left,top+24,bw,18,task?"＋ "+tr("qiying.dialogue.new_quest"):"＋ "+tr("qiying.dialogue.new_node"),()->{
             if(task) {
-                var q=new NpcConfig.Quest();
+                var q=new NpcConfig.Quest();q.title=tr("qiying.default.quest_title");
                 q.id=uniqueKey("quest",s->c.quest(s)!=null);
                 if(!chapterFilter.equals(QuestCatalog.ALL)) q.chapter=chapterFilter;
                 c.quests.add(q);quest=c.quests.size()-1;taskPart=goalScroll=0;questScroll=size;
@@ -693,12 +786,12 @@ final class NpcEditorScreen extends Screen {
             button(left,end-19,bw/2-1,17,"↑",()->scrollDirectory(-listVisible)).active=first>0;
             button(left+bw/2+1,end-19,bw/2-1,17,"↓",()->scrollDirectory(listVisible)).active=first+listVisible<size;
         }
-        if(task) button(left,bottom-24,bw,18,"章节管理",()->{
+        if(task) button(left,bottom-24,bw,18,tr("qiying.chapter.chapters"),()->{
             String id=quest<0?chapterFilter:c.quests.get(quest).chapter;
             for(int i=0;i<chapters.size();i++) if(chapters.get(i).id.equals(id)) chapterScroll=chapterIndex=i;
             managingChapters=true;relayout();
         });
-        else button(left,bottom-24,bw,18,"收尾与交易",()->nav(()->dialogueSettings=true));
+        else button(left,bottom-24,bw,18,tr("qiying.dialogue.ending_trade"),()->nav(()->dialogueSettings=true));
     }
     private void scrollDirectory(int amount) {
         if(tab==4) questScroll+=amount; else nodeScroll+=amount;
@@ -706,25 +799,25 @@ final class NpcEditorScreen extends Screen {
     }
     private String openingName(String id) {
         var n=c.node(id);
-        return n==null?"沿用原开场规则":n.id+" · "+n.text.replace('\n',' ');
+        return n==null?tr("qiying.dialogue.use_existing_opening"):n.id+" · "+n.text.replace('\n',' ');
     }
     private void openingForm() {
-        act("默认开场 · "+openingName(c.opening),()->pick("opening"));
+        act(tr("qiying.dialogue.default_opening")+" · "+openingName(c.opening),()->pick("opening"));
         var q=c.quest(c.openingQuest);
-        act("按任务状态开场 · "+(q==null?"选择任务":q.title),()->pick("openingTask"));
-        if(q==null) {info("选择一个任务，为不同进度的玩家分别指定开场。 ");return;}
-        act("未接取 · "+openingName(c.openingNew),()->pick("introNew"));
-        act("已接取（含待交付） · "+openingName(c.openingActive),()->pick("introActive"));
-        act("已完成 · "+openingName(c.openingDone),()->pick("introDone"));
-        info("段落的显示条件仍然生效。未指定或条件不符时沿用优先开场和默认开场。");
-        act("清除任务开场设置",()->askDelete("移除三个状态的开场设置？对话段落会保留。",()->{c.clearOpeningQuest();change();relayout();}));
+        act(tr("qiying.dialogue.quest_openings")+" · "+(q==null?tr("qiying.dialogue.select_quest"):q.title),()->pick("openingTask"));
+        if(q==null) {info(tr("qiying.dialogue.pick_a_quest_and_set_the")+" ");return;}
+        act(tr("qiying.dialogue.not_accepted")+" · "+openingName(c.openingNew),()->pick("introNew"));
+        act(tr("qiying.dialogue.active_incl_ready")+" · "+openingName(c.openingActive),()->pick("introActive"));
+        act(tr("qiying.dialogue.completed")+" · "+openingName(c.openingDone),()->pick("introDone"));
+        info(tr("qiying.dialogue.node_conditions_still_apply_missing_or"));
+        act(tr("qiying.dialogue.clear_quest_openings"),()->askDelete(tr("qiying.dialogue.clear_all_three_openings_dialogue_nodes"),()->{c.clearOpeningQuest();change();relayout();}));
     }
     private void dialogueWorkspace() {
         int top=y+39,bottom=height-33;
         directory(false,top,bottom);
         if(c.dialogue.isEmpty()) {
-            workspaceLabel(x+directoryWidth+12,top+32,"点击左侧「新建段落」开始编写。");
-            workspaceLabel(x+directoryWidth+12,top+48,"没有对话时，空手右键无反应。");
+            workspaceLabel(x+directoryWidth+12,top+32,tr("qiying.dialogue.click_new_node_to_start_writing"));
+            workspaceLabel(x+directoryWidth+12,top+48,tr("qiying.dialogue.no_dialogue_means_no_empty_hand"));
             return;
         }
         if(node<0 || node>=c.dialogue.size()) node=Math.max(0,c.dialogue.indexOf(c.node(c.opening)));
@@ -734,24 +827,27 @@ final class NpcEditorScreen extends Screen {
         int cw=wide?remaining-Math.min(230,remaining/2)-5:remaining;
         optionX=wide?cx+cw+5:cx;
         if(wide || !showOptions) {
-            workspacePanel(cx,top,cw,bottom-top,cw>=225?"段落正文  ·  @p 玩家名":"段落正文");
-            button(cx+cw-94,top+3,88,16,c.facePlayer?"◆ 面对玩家":"保持朝向",()->{c.facePlayer=!c.facePlayer;change();relayout();})
-                .setTooltip(Tooltip.create(Component.literal("对话期间面对玩家，适用于此 NPC 的全部段落")));
+            String nodeTitle=tr("qiying.dialogue.dialogue_p_player");
+            if(font.width(nodeTitle)>cw-108) nodeTitle=tr("qiying.dialogue.dialogue_text");
+            if(font.width(nodeTitle)>cw-108) nodeTitle=tr("qiying.dialogue.text");
+            workspacePanel(cx,top,cw,bottom-top,nodeTitle);
+            button(cx+cw-94,top+3,88,16,c.facePlayer?"◆ "+tr("qiying.dialogue.face_player"):tr("qiying.dialogue.keep_facing"),()->{c.facePlayer=!c.facePlayer;change();relayout();})
+                .setTooltip(Tooltip.create(Component.literal(tr("qiying.dialogue.face_the_player_during_all_dialogue"))));
             int l=cx+7,b=cw-14,half=(b-3)/2;
-            button(l,top+24,half,18,"编号 · "+n.id,()->{renameDraft=n.id;relayout();});
-            button(l+half+3,top+24,b-half-3,18,c.openingQuest.isEmpty()?"开场设置 ›":"◆ 开场设置 ›",()->nav(()->openingRules=true))
-                .setTooltip(Tooltip.create(Component.literal("选择默认开场或按未接取、已接取、已完成分别选择段落")));
+            button(l,top+24,half,18,tr("qiying.dialogue.id")+" · "+n.id,()->{renameDraft=n.id;relayout();});
+            button(l+half+3,top+24,b-half-3,18,c.openingQuest.isEmpty()?tr("qiying.dialogue.openings")+" ›":"◆ "+tr("qiying.dialogue.openings")+" ›",()->nav(()->openingRules=true))
+                .setTooltip(Tooltip.create(Component.literal(tr("qiying.dialogue.opening_help"))));
             int controls=bottom-67;
-            prose(l,top+46,b,controls-top-61,"输入台词或添加选项，留空时右键无反应",n.text,420,n::editText);
-            button(l,controls,half,18,"动作 · "+display(n.motion),()->pick("nodeMotion"));
-            button(l+half+3,controls,b-half-3,18,(n.leave?"◆ ":"")+"允许离开",()->{n.leave=!n.leave;change();relayout();});
-            button(l,controls+21,half,18,n.sound.isBlank()?"音频":"◆ 音频 · "+LocalPack.label(n.sound,n.sound),()->pick("nodeSound"));
+            prose(l,top+46,b,controls-top-61,tr("qiying.dialogue.add_text_or_choices_empty_nodes"),n.text,420,n::editText);
+            button(l,controls,half,18,tr("qiying.dialogue.action")+" · "+display(n.motion),()->pick("nodeMotion"));
+            button(l+half+3,controls,b-half-3,18,(n.leave?"◆ ":"")+tr("qiying.dialogue.allow_exit"),()->{n.leave=!n.leave;change();relayout();});
+            button(l,controls+21,half,18,n.sound.isBlank()?tr("qiying.dialogue.sound"):"◆ "+tr("qiying.dialogue.sound")+" · "+LocalPack.label(n.sound,n.sound),()->pick("nodeSound"));
             button(l+half+3,controls+21,b-half-3,18,gateLabel(n),()->editConditions(n));
-            button(l,controls+42,half,18,"删除段落",()->askDelete("删除此段落？指向它的跳转将改为结束对话，删除开场时会自动改用第一段。",()->{
+            button(l,controls+42,half,18,tr("qiying.dialogue.delete_node"),()->askDelete(tr("qiying.dialogue.remove_node"),()->{
                 NpcEdits.deleteNode(c,n);node=-1;opt=-1;showOptions=false;change();relayout();
             }));
-            if(!wide) button(l+half+3,controls+42,b-half-3,18,"选项 "+n.options.size()+" ›",()->{showOptions=true;relayout();});
-            else button(l+half+3,controls+42,b-half-3,18,n.id.equals(c.opening)?"◆ 默认开场":"设为默认开场",()->{c.opening=n.id;change();relayout();});
+            if(!wide) button(l+half+3,controls+42,b-half-3,18,tr("qiying.dialogue.choices")+" "+n.options.size()+" ›",()->{showOptions=true;relayout();});
+            else button(l+half+3,controls+42,b-half-3,18,n.id.equals(c.opening)?"◆ "+tr("qiying.dialogue.default_opening"):tr("qiying.dialogue.set_as_opening"),()->{c.opening=n.id;change();relayout();});
         }
         if(wide || showOptions) options(n,top,bottom,wide);
     }
@@ -761,19 +857,20 @@ final class NpcEditorScreen extends Screen {
     }
     private void options(NpcConfig.Node n,int top,int bottom,boolean wide) {
         int l=optionX+7, b=x+w-optionX-14, half=(b-3)/2;
-        workspacePanel(optionX,top,b+14,bottom-top,opt<0?"选项  "+n.options.size()+"/8":"选项详情");
+        workspacePanel(optionX,top,b+14,bottom-top,opt<0?tr("qiying.dialogue.choices")+"  "+n.options.size()+"/8":tr("qiying.dialogue.choice_details"));
         if(opt<0 || opt>=n.options.size()) {
-            button(l,top+24,wide?b:half,18,"＋ 新建选项",()->{
-                n.options.add(new NpcConfig.Option());opt=n.options.size()-1;optionScroll=opt;change();relayout();
+            button(l,top+24,wide?b:half,18,"＋ "+tr("qiying.dialogue.new_choice"),()->{
+                var choice=new NpcConfig.Option();choice.label=tr("qiying.default.continue");
+                n.options.add(choice);opt=n.options.size()-1;optionScroll=opt;change();relayout();
             }).active=n.options.size()<8;
-            if(!wide) button(l+half+3,top+24,b-half-3,18,"‹ 正文",()->{showOptions=false;relayout();});
+            if(!wide) button(l+half+3,top+24,b-half-3,18,"‹ "+tr("qiying.dialogue.text"),()->{showOptions=false;relayout();});
             optionsVisible=Math.max(1,(bottom-top-51)/21);
             boolean scroll=n.options.size()>optionsVisible;
             if(scroll) optionsVisible=Math.max(1,(bottom-top-72)/21);
             optionScroll=Math.clamp(optionScroll,0,Math.max(0,n.options.size()-optionsVisible));
             for(int i=optionScroll;i<Math.min(n.options.size(),optionScroll+optionsVisible);i++) {
                 int idx=i;var o=n.options.get(i);
-                String tag=delivery(o)!=null?"提交 · ":switch(o.action){case "ACCEPT"->"接取 · ";case "COMPLETE"->"提交 · ";default->o.trade?"交易 · ":"";};
+                String tag=delivery(o)!=null?tr("qiying.dialogue.turn_in")+" · ":switch(o.action){case "ACCEPT"->tr("qiying.dialogue.accept")+" · ";case "COMPLETE"->tr("qiying.dialogue.turn_in")+" · ";default->o.trade?tr("qiying.dialogue.trade")+" · ":"";};
                 String caption=(o.label.startsWith(tag)?o.label:tag+o.label);
                 var entry=button(l,top+46+(i-optionScroll)*21,b,18,caption,()->{opt=idx;relayout();});
                 if(o.conditionCount()>0) entry.setTooltip(Tooltip.create(Component.literal(caption+"  ·  "+conditionSummary(o))));
@@ -785,40 +882,40 @@ final class NpcEditorScreen extends Screen {
             return;
         }
         var o=n.options.get(opt);
-        button(l,top+24,half,18,"‹ 返回列表",()->{opt=-1;relayout();});
-        button(l+half+3,top+24,half,18,"删除选项",()->askDelete("确认删除当前选项和它的奖励？",()->{
+        button(l,top+24,half,18,"‹ "+tr("qiying.dialogue.back_to_list"),()->{opt=-1;relayout();});
+        button(l+half+3,top+24,half,18,tr("qiying.dialogue.delete_choice"),()->askDelete(tr("qiying.dialogue.delete_this_choice_and_its_rewards"),()->{
             n.options.remove(opt);opt=-1;change();relayout();
         }));
-        workspaceField(l,top+46,b,"选项文字",()->o.label,v->o.label=v,72).setHint(Component.literal("选项文字，@p 显示玩家名"));
-        button(l,top+68,half,18,o.next.isBlank()?"结束对话":"跳转 · "+(c.node(o.next)==null?o.next:c.node(o.next).text),()->pick("next"));
-        button(l+half+3,top+68,half,18,"动作 · "+display(o.motion),()->pick("optionMotion"));
+        workspaceField(l,top+46,b,tr("qiying.dialogue.choice_text"),()->o.label,v->o.label=v,72).setHint(Component.literal(tr("qiying.dialogue.choice_text_p_shows_the_player")));
+        button(l,top+68,half,18,o.next.isBlank()?tr("qiying.dialogue.end_dialogue"):tr("qiying.dialogue.go_to")+" · "+(c.node(o.next)==null?o.next:c.node(o.next).text),()->pick("next"));
+        button(l+half+3,top+68,half,18,tr("qiying.dialogue.action")+" · "+display(o.motion),()->pick("optionMotion"));
         var handIn=delivery(o);
         if(handIn!=null) {
-            button(l,top+90,b,18,"指定交付 · "+handIn.title+" ›",()->nav(()->{
+            button(l,top+90,b,18,tr("qiying.dialogue.turn_in_link")+" · "+handIn.title+" ›",()->nav(()->{
                 tab=4;chapterFilter=QuestCatalog.ALL;quest=c.quests.indexOf(handIn);questScroll=quest;taskPart=3;
-            })).setTooltip(Tooltip.create(Component.literal("已关联全局任务，仅在达标待交付时出现。点击修改交付设置。")));
+            })).setTooltip(Tooltip.create(Component.literal(tr("qiying.dialogue.linked_to_a_global_quest_shown"))));
         } else {
             var ids=o.taskIds();
-            button(l,top+90,half,18,"任务 · "+switch(o.action){case "ACCEPT"->"接取";case "COMPLETE"->"提交";default->"无";},()->{
+            button(l,top+90,half,18,tr("qiying.dialogue.quest")+" · "+switch(o.action){case "ACCEPT"->tr("qiying.dialogue.accept");case "COMPLETE"->tr("qiying.dialogue.turn_in");default->tr("qiying.motion.none");},()->{
                 Runnable cycle=()->{
                     o.action=switch(o.action){case "NONE"->"ACCEPT";case "ACCEPT"->"COMPLETE";default->"NONE";};
                     o.bindTasks(o.action.equals("NONE")?List.of():ids);
                     change();relayout();
                 };
-                if(ids.size()>1) ask("改为单项提交？仅保留勾选的第一项任务，其他接取绑定会解除。",cycle);
+                if(ids.size()>1) ask(tr("qiying.dialogue.confirm_single"),cycle);
                 else cycle.run();
             });
             var bound=c.quest(o.quest);
             boolean offer=o.action.equals("ACCEPT");
-            String caption=ids.size()>1?"已选 "+ids.size()+" 项":bound==null?"选择任务":bound.title;
-            var binding=button(l+half+3,top+90,half,18,offer?caption+" · 多选":caption,()->pick("bindQuest"));
+            String caption=ids.size()>1?tr("qiying.dialogue.selected")+" "+ids.size()+" "+tr("qiying.ai.entries"):bound==null?tr("qiying.dialogue.select_quest"):bound.title;
+            var binding=button(l+half+3,top+90,half,18,offer?caption+" · "+tr("qiying.dialogue.multiple"):caption,()->pick("bindQuest"));
             binding.active=!o.action.equals("NONE");
-            if(offer) binding.setTooltip(Tooltip.create(Component.literal("一次接取所有可接任务，自动追踪最后一项新任务。"
+            if(offer) binding.setTooltip(Tooltip.create(Component.literal(tr("qiying.dialogue.multi_help")
                 +String.join("",ids.stream().map(id->"\n• "+(c.quest(id)==null?id:c.quest(id).title)).toList()))));
         }
-        button(l,top+112,half,18,(o.trade?"◆ ":"")+"打开交易",()->{o.trade=!o.trade;change();relayout();});
-        button(l+half+3,top+112,half,18,"奖励与效果 ›",()->nav(()->effects=o));
-        button(l,top+133,half,18,o.sound.isBlank()?"音频":"◆ 音频 · "+LocalPack.label(o.sound,o.sound),()->pick("optionSound"));
+        button(l,top+112,half,18,(o.trade?"◆ ":"")+tr("qiying.dialogue.open_trades"),()->{o.trade=!o.trade;change();relayout();});
+        button(l+half+3,top+112,half,18,tr("qiying.dialogue.rewards_effects")+" ›",()->nav(()->effects=o));
+        button(l,top+133,half,18,o.sound.isBlank()?tr("qiying.dialogue.sound"):"◆ "+tr("qiying.dialogue.sound")+" · "+LocalPack.label(o.sound,o.sound),()->pick("optionSound"));
         button(l+half+3,top+133,half,18,gateLabel(o),()->editConditions(o));
     }
     private static final int[] COLORS={0xffc451,0xff8766,0xf97095,0xcf94ff,0x78d8ff,0x79e7d4,0x98df92,0xffffff};
@@ -827,19 +924,22 @@ final class NpcEditorScreen extends Screen {
         int tint=q.marker>=0?q.marker:categories.getOrDefault(q.category,COLORS[0]);
         row("",(p,yy)->{
             addRenderableOnly((g,mx,my,t)->RpgUi.diamond(g,p[0]+8,yy+9,tint));
-            button(p[0]+18,yy,p[1]-18,18,"类别 · "+(q.category.isEmpty()?"未分类":q.category)+"    ▾",()->pick("category"));
+            button(p[0]+18,yy,p[1]-18,18,tr("qiying.quest.category")+" · "+(NpcLabels.category(q.category))+"    ▾",()->pick("category"));
         });
         row("",(p,yy)->{
-            var name=RpgUi.input(p[0],yy,p[1]-91,18,"新类别");name.setMaxLength(32);name.setValue(categoryDraft);
-            name.setHint(Component.literal("新类别名称"));name.setResponder(v->categoryDraft=v);addRenderableWidget(name);
-            button(p[0]+p[1]-88,yy,88,18,"＋ 创建并选用",()->{
+            var name=RpgUi.input(p[0],yy,p[1]-91,18,tr("qiying.quest.new_category"));name.setMaxLength(32);name.setValue(categoryDraft);
+            name.setHint(Component.literal(tr("qiying.quest.category_name")));name.setResponder(v->categoryDraft=v);addRenderableWidget(name);
+            button(p[0]+p[1]-88,yy,88,18,"＋ "+tr("qiying.quest.create_use"),()->{
                 String title=categoryDraft.strip();
-                if(title.isEmpty() || title.equals("未分类") || categories.containsKey(title)) {status="类别名不能为空或重复";return;}
-                if(categories.size()>=128) {status="类别已满";return;}
+                if(title.isEmpty() || title.equals(QuestCatalog.UNCATEGORIZED) || title.equals(tr("qiying.quest.uncategorized"))
+                    || categories.containsKey(title) || categories.keySet().stream().anyMatch(id->NpcLabels.category(id).equals(title))) {
+                    status=tr("qiying.quest.enter_a_unique_category_name");return;
+                }
+                if(categories.size()>=128) {status=tr("qiying.quest.category_limit_reached");return;}
                 categories.put(title,tint);q.category=title;q.marker=-1;categoryDraft="";change();relayout();
             });
         });
-        row("菱形颜色",(p,yy)->{
+        row(tr("qiying.quest.marker_color"),(p,yy)->{
             for(int i=0;i<COLORS.length;i++) {
                 int col=COLORS[i],bw=p[1]/COLORS.length,xx=p[0]+i*bw;
                 button(xx,yy,bw-2,18,tint==col?"◆ ":"",()->{q.marker=col;change();relayout();});
@@ -848,33 +948,34 @@ final class NpcEditorScreen extends Screen {
         });
         row("",(p,yy)->{
             int l=p[0],bw=p[1]/3;
-            button(l,yy,bw-2,18,"沿用类别颜色",()->{q.marker=-1;change();relayout();});
-            button(l+bw,yy,bw-2,18,"设为类别颜色",()->{
+            button(l,yy,bw-2,18,tr("qiying.quest.use_category_color"),()->{q.marker=-1;change();relayout();});
+            button(l+bw,yy,bw-2,18,tr("qiying.quest.set_category_color"),()->{
                 categories.put(q.category,tint);q.marker=-1;change();relayout();
             }).active=!q.category.isEmpty();
-            button(l+2*bw,yy,bw,18,"删除类别",()->askDelete("删除「"+q.category+"」类别？关联任务转为未分类，进度保留。",()->{
+            button(l+2*bw,yy,bw,18,tr("qiying.quest.delete_category"),()->askDelete(tr("qiying.quest.confirm_category", NpcLabels.category(q.category)),()->{
                 String old=q.category;categories.remove(old);
                 for(var task:c.quests) if(task.category.equals(old)) task.category="";
                 change();relayout();
             })).active=!q.category.isEmpty();
         });
-        flag("接取牌匾",()->q.startPlaque,v->q.startPlaque=v);
-        flag("完成牌匾",()->q.finishPlaque,v->q.finishPlaque=v);
-        info("颜色只改变追踪任务的菱形标记。章节完成牌匾在章节管理中设置。");
+        flag(tr("qiying.quest.acceptance_banner"),()->q.startPlaque,v->q.startPlaque=v);
+        flag(tr("qiying.chapter.completion_banner"),()->q.finishPlaque,v->q.finishPlaque=v);
+        info(tr("qiying.quest.color_affects_only_the_tracking_diamond"));
     }
     private void questWorkspace() {
         int top=y+39,bottom=height-33;
         directory(true,top,bottom);
         int rx=x+directoryWidth+5, dw=x+w-rx, l=rx+7, b=dw-14, half=(b-3)/2;
-        workspacePanel(rx,top,dw,bottom-top,"委托详情");
+        workspacePanel(rx,top,dw,bottom-top,tr("qiying.quest.quest_details"));
         if(quest<0) {
-            workspaceLabel(l,top+35,"点击左侧「新建任务」开始编写。");
+            workspaceLabel(l,top+35,tr("qiying.quest.click_new_quest_to_begin"));
             return;
         }
         var q=c.quests.get(quest);
-        button(l+56,top+2,b-56,17,"章节 · "+chapterName(q.chapter),()->pick("chapter"))
-            .setTooltip(Tooltip.create(Component.literal("移动到其他章节，保留任务编号和已有进度。")));
-        String[] sections={"内容","目标","奖励","衔接","显示"};
+        int chapterOffset=Math.min(b-66,font.width(tr("qiying.quest.quest_details"))+10);
+        button(l+chapterOffset,top+2,b-chapterOffset,17,tr("qiying.chapter.chapter")+" · "+chapterName(q.chapter),()->pick("chapter"))
+            .setTooltip(Tooltip.create(Component.literal(tr("qiying.quest.move_to_another_chapter_and_keep"))));
+        String[] sections={tr("qiying.quest.details"),tr("qiying.quest.goals"),tr("qiying.quest.rewards"),tr("qiying.quest.links"),tr("qiying.quest.display")};
         for(int i=0;i<sections.length;i++) {
             int index=i;
             button(l+b*i/5,top+24,b*(i+1)/5-b*i/5-2,18,(taskPart==i?"◆ ":"")+sections[i],()->{
@@ -883,17 +984,17 @@ final class NpcEditorScreen extends Screen {
         }
         int row=top+46;
         if(taskPart==0) {
-            workspaceLabel(l,row+5,"标题");
-            workspaceField(l+28,row,b-28,"任务标题",()->q.title,v->q.title=v,64);
-            prose(l,row+22,b,bottom-row-64,"任务描述",q.description,320,v->q.description=v);
-            button(l,bottom-24,half,18,"编号 · "+q.id,()->{renameDraft=q.id;relayout();});
-            button(l+half+3,bottom-24,half,18,"删除任务",()->askDelete("删除全局任务「"+q.title+"」（"+q.id+"）？保存后将永久清除所有玩家的接取、进度和完成记录，解除所有 NPC 和其他任务的引用。保留对话选项及独立奖励。",()->{
+            workspaceLabel(l,row+5,tr("qiying.quest.title"));
+            workspaceField(l+28,row,b-28,tr("qiying.quest.quest_title"),()->q.title,v->q.title=v,64);
+            prose(l,row+22,b,bottom-row-64,tr("qiying.quest.quest_description"),q.description,320,v->q.description=v);
+            button(l,bottom-24,half,18,tr("qiying.dialogue.id")+" · "+q.id,()->{renameDraft=q.id;relayout();});
+            button(l+half+3,bottom-24,half,18,tr("qiying.quest.delete_quest"),()->askDelete(tr("qiying.quest.remove", q.title, q.id),()->{
                 NpcEdits.deleteQuest(c,q);quest=Math.min(quest,c.quests.size()-1);change();relayout();
             }));
         } else if(taskPart==1) {
             int per=Math.max(1,(bottom-row-26)/21);
             goalScroll=Math.clamp(goalScroll,0,Math.max(0,q.goals.size()-per));
-            button(l,row,b-55,18,"＋ 添加目标  "+q.goals.size()+"/12",()->{
+            button(l,row,b-55,18,"＋ "+tr("qiying.quest.add_goal")+"  "+q.goals.size()+"/12",()->{
                 var g=new NpcConfig.Goal(); q.goals.add(g); goalScroll=q.goals.size()-1;
                 change();nav(()->goalEdit=g);
             }).active=q.goals.size()<12;
@@ -903,48 +1004,48 @@ final class NpcEditorScreen extends Screen {
                 var g=q.goals.get(i);
                 button(l,row+22+(i-goalScroll)*21,b,18,NpcLabels.goal(g,npcNames)+(g.count>1?" ×"+g.count:""),()->nav(()->goalEdit=g));
             }
-            if(q.goals.isEmpty()) workspaceLabel(l,row+30,"无目标时，接取后即可提交。");
+            if(q.goals.isEmpty()) workspaceLabel(l,row+30,tr("qiying.quest.no_goals_means_immediate_turn_in"));
         } else if(taskPart==3) {
             boolean directed=!q.recipient.isEmpty();
-            button(l,row,half,18,directed?"仅指定 NPC":q.npcOnly?"仅对话提交":"允许日志提交",()->{
+            button(l,row,half,18,directed?tr("qiying.quest.selected_npc_only"):q.npcOnly?tr("qiying.quest.dialogue_only"):tr("qiying.quest.journal_allowed"),()->{
                 if(directed) {q.recipient="";q.option="";} else q.npcOnly=!q.npcOnly;
                 change();relayout();
-            }).setTooltip(Tooltip.create(Component.literal(directed?"解除指定交付对象":"切换是否允许在任务日志交付")));
-            button(l+half+3,row,b-half-3,18,"交付给 · "+(directed?npcNames.getOrDefault(q.recipient,q.recipient):"选择 NPC"),()->request("recipient","TALK"));
-            button(l,row+22,b,18,q.option.isEmpty()?"选择交付选项 · 默认用该 NPC 的提交动作":"交付选项 · "+npcNames.getOrDefault(q.option,q.option),()->{
+            }).setTooltip(Tooltip.create(Component.literal(directed?tr("qiying.quest.clear_designated_recipient"):tr("qiying.quest.toggle_quest_journal_turn_in"))));
+            button(l+half+3,row,b-half-3,18,tr("qiying.quest.turn_in_to")+" · "+(directed?npcNames.getOrDefault(q.recipient,q.recipient):tr("qiying.quest.select_npc")),()->request("recipient","TALK"));
+            button(l,row+22,b,18,q.option.isEmpty()?tr("qiying.quest.pick_a_choice_defaults_to_this"):tr("qiying.quest.turn_in_choice")+" · "+npcNames.getOrDefault(q.option,q.option),()->{
                 if(q.recipient.equals(profile.toString())) {pick("handover");targets("options",QuestCatalog.options(c,q.id));}
                 else request("handover","options:"+q.recipient+":"+q.progressKey);
             }).active=directed;
             var next=c.quest(q.followUp);
             int repeatWidth=Math.min(b/2,98);
-            button(l,row+44,b-repeatWidth-3,18,"后续 · "+(next==null?"无":next.title)+"  ›",()->pick("followUp"))
-                .setTooltip(Tooltip.create(Component.literal("交付后自动接取并追踪后续任务。前置章节未完成时会等到解锁。")));
-            button(l+b-repeatWidth,row+44,repeatWidth,18,(q.repeatable?"◆ ":"")+"允许重复接取",()->{
+            button(l,row+44,b-repeatWidth-3,18,tr("qiying.quest.next")+" · "+(next==null?tr("qiying.motion.none"):next.title)+"  ›",()->pick("followUp"))
+                .setTooltip(Tooltip.create(Component.literal(tr("qiying.quest.follow_up_help"))));
+            button(l+b-repeatWidth,row+44,repeatWidth,18,(q.repeatable?"◆ ":"")+tr("qiying.quest.repeatable"),()->{
                 q.repeatable=!q.repeatable;change();relayout();
-            }).setTooltip(Tooltip.create(Component.literal("完成后可以再次接取，每轮重新计时、累计目标并发放任务奖励。已解锁章节保留。")));
-            button(l,row+66,b,18,directed?"在当前 NPC 生成接取选项 ›":"生成接取与提交选项 ›",()->link("linkQuest"));
-            button(l,row+88,b,18,"生成狩猎示例与交易分支 ›",()->ask(
-                "生成接取、询问、按进度回答和完成后交易的分支。空任务会加入僵尸、骷髅和村庄目标。仅向 NPC 提交，商品需另配。",()->link("hunt"))).active=!directed;
-            if(bottom>row+125) workspaceLabel(l,row+112,directed?"指定选项仅在达标待交付时出现。":"多个目标需全部完成。");
+            }).setTooltip(Tooltip.create(Component.literal(tr("qiying.quest.repeat_help"))));
+            button(l,row+66,b,18,directed?tr("qiying.quest.add_accept_choice_here")+" ›":tr("qiying.quest.add_accept_and_turn_in_choices")+" ›",()->link("linkQuest"));
+            button(l,row+88,b,18,tr("qiying.quest.add_hunt_and_trade_example")+" ›",()->ask(
+                tr("qiying.quest.hunt_help"),()->link("hunt"))).active=!directed;
+            if(bottom>row+125) workspaceLabel(l,row+112,directed?tr("qiying.quest.this_choice_appears_only_when_ready"):tr("qiying.quest.all_goals_are_required"));
         } else {
             var reward=q.reward;
-            var items=button(l+b-77,row-1,77,16,"多件奖励 · "+reward.itemCount(),()->nav(()->rewardEdit=reward));
-            items.setTooltip(Tooltip.create(Component.literal("管理所有奖励物品，这里显示第一项")));
-            itemField(l,row+17,b,"奖励物品",()->reward.item,v->{
+            var items=button(l+b-77,row-1,77,16,tr("qiying.reward.item_rewards")+" · "+reward.itemCount(),()->nav(()->rewardEdit=reward));
+            items.setTooltip(Tooltip.create(Component.literal(tr("qiying.reward.manage_all_reward_items_only_the"))));
+            itemField(l,row+17,b,tr("qiying.reward.reward_item"),()->reward.item,v->{
                 reward.item=v;
-                items.setMessage(Component.literal("多件奖励 · "+reward.itemCount()));
+                items.setMessage(Component.literal(tr("qiying.reward.item_rewards")+" · "+reward.itemCount()));
             },n->reward.count=n,true,true);
-            number(l,row+38,half,"数量",()->q.reward.count,v->q.reward.count=v,1,64);
-            number(l+half+3,row+38,half,"经验",()->q.reward.xp,v->q.reward.xp=v,0,5000);
-            number(l,row+59,half,"个人好感",()->q.reward.npcFavor,v->q.reward.npcFavor=v,-1000,1000);
-            number(l+half+3,row+59,half,"阵营好感",()->q.reward.factionFavor,v->q.reward.factionFavor=v,-1000,1000);
-            workspaceLabel(l,row+85,"进度");
-            workspaceField(l+28,row+80,b-28,"进度编号",()->q.reward.advancement,v->q.reward.advancement=v,220);
-            button(l,row+100,b,Math.clamp(bottom-row-101,13,18),"完成指令 · "+commandLabel(q.console,q.commands),()->{commands=true;relayout();});
+            number(l,row+38,half,tr("qiying.gear.count"),()->q.reward.count,v->q.reward.count=v,1,64);
+            number(l+half+3,row+38,half,tr("qiying.reward.xp"),()->q.reward.xp,v->q.reward.xp=v,0,5000);
+            number(l,row+59,half,tr("qiying.reward.npc_favor"),()->q.reward.npcFavor,v->q.reward.npcFavor=v,-1000,1000);
+            number(l+half+3,row+59,half,tr("qiying.reward.faction_favor"),()->q.reward.factionFavor,v->q.reward.factionFavor=v,-1000,1000);
+            int advance=fieldLabel(l,row+80,tr("qiying.reward.advancement"),b);
+            workspaceField(l+advance,row+80,b-advance,tr("qiying.reward.advancement_id"),()->q.reward.advancement,v->q.reward.advancement=v,220);
+            button(l,row+100,b,Math.clamp(bottom-row-101,13,18),tr("qiying.reward.on_completion")+" · "+commandLabel(q.console,q.commands),()->{commands=true;relayout();});
         }
     }
     private void link(String kind) {
-        if(c.dialogue.isEmpty()) {status="请先新建对话段落";relayout();return;}
+        if(c.dialogue.isEmpty()) {status=tr("qiying.reward.create_a_dialogue_node_first");relayout();return;}
         pick(kind);
     }
     private int gateIndex;
@@ -954,24 +1055,24 @@ final class NpcEditorScreen extends Screen {
     }
     private String gateLabel(NpcConfig.Line line) {
         int n=line.conditionCount();
-        if(n==0) return "显示条件";
-        if(n>1) return "◆ "+n+" 项 · "+(Boolean.TRUE.equals(line.anyQuest)?"或":"且");
-        if(line.personalFavor!=null) return "◆ 个人好感"+favorLabel(line.personalFavor);
-        if(line.factionFavor!=null) return "◆ 阵营好感"+favorLabel(line.factionFavor);
-        return "◆ "+NpcConfig.Gate.LABELS[line.mask()];
+        if(n==0) return tr("qiying.condition.conditions");
+        if(n>1) return "◆ "+n+" "+tr("qiying.ai.entries")+" · "+(Boolean.TRUE.equals(line.anyQuest)?tr("qiying.condition.or"):tr("qiying.condition.and"));
+        if(line.personalFavor!=null) return "◆ "+tr("qiying.reward.npc_favor")+favorLabel(line.personalFavor);
+        if(line.factionFavor!=null) return "◆ "+tr("qiying.reward.faction_favor")+favorLabel(line.factionFavor);
+        return "◆ "+tr(NpcConfig.Gate.LABELS[line.mask()]);
     }
     private String favorLabel(NpcConfig.FavorGate gate) {
         return gate.comparison.symbol+gate.value;
     }
     private String conditionSummary(NpcConfig.Line line) {
         var labels=new ArrayList<String>();
-        if(line.personalFavor!=null) labels.add("个人好感"+favorLabel(line.personalFavor));
-        if(line.factionFavor!=null) labels.add("阵营好感"+favorLabel(line.factionFavor));
+        if(line.personalFavor!=null) labels.add(tr("qiying.reward.npc_favor")+favorLabel(line.personalFavor));
+        if(line.factionFavor!=null) labels.add(tr("qiying.reward.faction_favor")+favorLabel(line.factionFavor));
         for(int i=0;i<line.questCount();i++) {
             var g=line.condition(i);
-            labels.add(g.gate+" · "+NpcConfig.Gate.LABELS[g.mask()]);
+            labels.add(g.gate+" · "+tr(NpcConfig.Gate.LABELS[g.mask()]));
         }
-        return String.join(Boolean.TRUE.equals(line.anyQuest)?" 或 ":" 且 ",labels);
+        return String.join(Boolean.TRUE.equals(line.anyQuest)?" "+tr("qiying.condition.or")+" ":" "+tr("qiying.condition.and")+" ",labels);
     }
     private void setMask(int mask) {
         condition.condition(gateIndex).when=NpcConfig.Gate.MASKS[mask];
@@ -992,13 +1093,13 @@ final class NpcEditorScreen extends Screen {
                 var modes=NpcConfig.Comparison.values();
                 gate.comparison=modes[(gate.comparison.ordinal()+1)%modes.length];
                 change();relayout();
-            }).setTooltip(Tooltip.create(Component.literal("点击切换比较方式：≥、≤、=、>、<、≠")));
+            }).setTooltip(Tooltip.create(Component.literal(tr("qiying.condition.compare_help"))));
             var box=workspaceField(p[0]+w+4,yy,p[1]-w-4,label,()->Integer.toString(gate.value),v->{
                 gate.value=v.isEmpty() || v.equals("-")?0:Integer.parseInt(v);
             },7);
             box.setFilter(v->v.isEmpty() || v.equals("-") || v.matches("-?[0-9]{1,6}") && Math.abs(Integer.parseInt(v))<=100000);
             box.setHint(Component.literal("0"));
-            box.setTooltip(Tooltip.create(Component.literal("好感度门槛（-100000 至 100000），默认好感为 0")));
+            box.setTooltip(Tooltip.create(Component.literal(tr("qiying.condition.favor_threshold_100000_to_100000_default"))));
         });
     }
     private void conditionForm() {
@@ -1006,31 +1107,31 @@ final class NpcEditorScreen extends Screen {
         int count=line.questCount(), total=line.conditionCount();
         row("",(p,yy)->{
             int l=p[0], b=p[1]/3;
-            button(l,yy,b-2,19,(line.personalFavor==null?"＋ ":"◆ ")+"个人好感",()->toggleFavor(true));
-            button(l+b,yy,b-2,19,(line.factionFavor==null?"＋ ":"◆ ")+"阵营好感",()->toggleFavor(false));
-            var add=button(l+2*b,yy,b,19,"＋ 添加任务",()->{addingGate=true;pick("gate");});
+            button(l,yy,b-2,19,(line.personalFavor==null?"＋ ":"◆ ")+tr("qiying.reward.npc_favor"),()->toggleFavor(true));
+            button(l+b,yy,b-2,19,(line.factionFavor==null?"＋ ":"◆ ")+tr("qiying.reward.faction_favor"),()->toggleFavor(false));
+            var add=button(l+2*b,yy,b,19,"＋ "+tr("qiying.condition.add_condition"),()->{addingGate=true;pick("gate");});
             add.active=count<24 && count<c.quests.size();
-            if(!add.active) add.setTooltip(Tooltip.create(Component.literal(count==0?"可直接用好感度。要添加任务条件，请先创建任务。":"已添加全部任务")));
+            if(!add.active) add.setTooltip(Tooltip.create(Component.literal(count==0?tr("qiying.condition.favor_works_alone_create_a_quest"):tr("qiying.condition.all_quests_added"))));
         });
         if(total==0) {
-            info("当前不限条件。可单独设置好感度，无需任务。");
-            info("例如个人好感 ≥ 20 时显示「交易」。");
+            info(tr("qiying.condition.no_conditions_favor_can_be_used"));
+            info(tr("qiying.condition.example_show_trade_at_npc_favor"));
             return;
         }
         row("",(p,yy)->{
             int l=p[0], b=p[1]/(line instanceof NpcConfig.Node?3:2);
             boolean any=Boolean.TRUE.equals(line.anyQuest);
-            button(l,yy,b-2,19,any?"或 · 任一条件":"且 · 全部条件",()->{line.anyQuest=!any;change();relayout();}).active=total>1;
+            button(l,yy,b-2,19,any?tr("qiying.condition.or_any"):tr("qiying.condition.and_all"),()->{line.anyQuest=!any;change();relayout();}).active=total>1;
             if(line instanceof NpcConfig.Node n) {
-                button(l+b,yy,b-2,19,(n.intro?"◆ ":"")+"优先作为开场",()->{n.intro=!n.intro;change();relayout();});
+                button(l+b,yy,b-2,19,(n.intro?"◆ ":"")+tr("qiying.condition.priority_opening"),()->{n.intro=!n.intro;change();relayout();});
             }
-            button(l+p[1]-b,yy,b,19,"不限 · 清空",()->{line.clearConditions();change();page=0;relayout();});
+            button(l+p[1]-b,yy,b,19,tr("qiying.condition.clear_all"),()->{line.clearConditions();change();page=0;relayout();});
         });
-        favorRow("个人好感",line.personalFavor);
-        favorRow("阵营好感",line.factionFavor);
+        favorRow(tr("qiying.reward.npc_favor"),line.personalFavor);
+        favorRow(tr("qiying.reward.faction_favor"),line.factionFavor);
         if(count==0) {
-            info("点击比较符号切换条件，再输入好感度。");
-            info("再次点击上方已选中的好感类型可移除条件。");
+            info(tr("qiying.condition.favor_help"));
+            info(tr("qiying.condition.remove_favor_help"));
             return;
         }
         gateIndex=Math.clamp(gateIndex,0,count-1);
@@ -1040,12 +1141,12 @@ final class NpcEditorScreen extends Screen {
         row("",(p,yy)->{
             int l=p[0],b=p[1]-73;
             button(l,yy,22,19,"‹",()->{gateIndex--;relayout();}).active=gateIndex>0;
-            button(l+25,yy,b-50,19,(gateIndex+1)+" / "+count+"   "+(q==null?"选择任务":q.title+" · "+q.id),
+            button(l+25,yy,b-50,19,(gateIndex+1)+" / "+count+"   "+(q==null?tr("qiying.dialogue.select_quest"):q.title+" · "+q.id),
                 ()->{addingGate=false;pick("gate");});
             button(l+b-22,yy,22,19,"›",()->{gateIndex++;relayout();}).active=gateIndex+1<count;
-            button(l+b+3,yy,70,19,"移除此任务",()->{line.removeGate(gateIndex);change();page=0;relayout();});
+            button(l+b+3,yy,70,19,tr("qiying.condition.remove_quest"),()->{line.removeGate(gateIndex);change();page=0;relayout();});
         });
-        String[] labels={"未接取","已接取 · 尚未达标","达标待交付","已完成"};
+        String[] labels={tr("qiying.dialogue.not_accepted"),tr("qiying.condition.active_goals_pending"),tr("qiying.condition.ready_to_turn_in"),tr("qiying.dialogue.completed")};
         for(int i=0;i<4;i+=2) {
             int start=i;
             row("",(p,yy)->{
@@ -1057,48 +1158,48 @@ final class NpcEditorScreen extends Screen {
         }
         row("",(p,yy)->{
             int b=p[1]/2;
-            button(p[0],yy,b-2,19,(mask==7?"◆ ":"")+"未完成",()->setMask(7));
-            button(p[0]+b,yy,b,19,(mask==6?"◆ ":"")+"已接取",()->setMask(6));
+            button(p[0],yy,b-2,19,(mask==7?"◆ ":"")+tr("qiying.condition.incomplete"),()->setMask(7));
+            button(p[0]+b,yy,b,19,(mask==6?"◆ ":"")+tr("qiying.condition.accepted"),()->setMask(6));
         });
-        info(mask==0?"请勾选至少一种状态，或移除此任务。":"同一任务满足任一勾选状态即可。绿色为选中。");
+        info(mask==0?tr("qiying.condition.select_a_state_or_remove_this"):tr("qiying.condition.state_help"));
     }
     private void effectForm() {
         var o=effects;
-        act("‹ 返回选项",this::onClose);
-        act("物品、经验、进度与好感 · 每人一次 ›",()->nav(()->{effects=null;rewardEdit=o.reward;}));
-        act("编辑指令 · "+commandLabel(o.console,o.commands),()->{commands=true;relayout();});
-        flag("重复指令及传送",()->o.repeat,v->o.repeat=v);
-        flag("传送玩家",()->o.teleport!=null,v->o.teleport=v?here():null);
+        act("‹ "+tr("qiying.effects.back_to_choice"),this::onClose);
+        act(tr("qiying.effects.items_xp_advancements_and_favor_once")+" ›",()->nav(()->{effects=null;rewardEdit=o.reward;}));
+        act(tr("qiying.effects.edit_commands")+" · "+commandLabel(o.console,o.commands),()->{commands=true;relayout();});
+        flag(tr("qiying.effects.repeat_commands_and_teleport"),()->o.repeat,v->o.repeat=v);
+        flag(tr("qiying.effects.teleport_player"),()->o.teleport!=null,v->o.teleport=v?here():null);
         if(o.teleport!=null) point(o.teleport);
-        info("指令先执行，远距离传送后结束对话。");
+        info(tr("qiying.effects.commands_run_first_long_teleports_end"));
     }
     private String commandLabel(Boolean console,String text) {
-        return (Boolean.TRUE.equals(console)?"控制台":"玩家")+" · "+text.lines().count()+" 行 ›";
+        return (Boolean.TRUE.equals(console)?tr("qiying.effects.console"):tr("qiying.effects.player"))+" · "+text.lines().count()+" "+tr("qiying.effects.lines")+" ›";
     }
     private void commandEditor() {
         int top=y+39;
         var task=tab==4?c.quests.get(quest):null;
         boolean console=Boolean.TRUE.equals(task!=null?task.console:effects.console);
         String text=task!=null?task.commands:effects.commands;
-        workspacePanel(x,top,w,height-top-33,(task!=null?"任务完成指令":"选项指令")+"  ·  最多 12 行，共 1024 字符");
+        workspacePanel(x,top,w,height-top-33,(task!=null?tr("qiying.command.quest_completion_commands"):tr("qiying.command.choice_commands"))+"  ·  "+tr("qiying.command.up_to_12_lines_1024_characters"));
         int half=(w-20)/2;
-        button(x+9,top+24,half,18,(!console?"◆ ":"")+"玩家执行 · 2 级权限",()->{
+        button(x+9,top+24,half,18,(!console?"◆ ":"")+tr("qiying.command.as_player_level_2"),()->{
             if(task!=null) task.console=null; else effects.console=null;
             change();relayout();
         }).active=!console || allowConsole;
-        var server=button(x+12+half,top+24,half,18,(console?"◆ ":"")+"控制台执行",()->{
+        var server=button(x+12+half,top+24,half,18,(console?"◆ ":"")+tr("qiying.command.as_console"),()->{
             if(task!=null) task.console=true; else effects.console=true;
             change();relayout();
         });
         server.active=allowConsole;
-        server.setTooltip(Tooltip.create(Component.literal("仅 4 级 OP 可配置。使用服务器控制台身份，拥有完整权限。")));
+        server.setTooltip(Tooltip.create(Component.literal(tr("qiying.command.permission"))));
         boolean readOnly=console && !allowConsole;
-        workspaceLabel(x+9,top+47,readOnly?"只读 · 修改控制台指令需要 4 级 OP 权限。":
-            console?"用 {player} 指定玩家，例：give {player} minecraft:apple 1":"@s 指触发玩家。每行一条，开头可省略 /。");
+        workspaceLabel(x+9,top+47,readOnly?tr("qiying.command.read_only_level_4_required_to"):
+            console?tr("qiying.command.player_placeholder"):tr("qiying.command.executor_help"));
         prose(x+9,top+61,w-18,height-top-138,console?"give {player} minecraft:apple 1":"give @s minecraft:apple 1",
             text,NpcActions.MAX_LENGTH,v->{if(task!=null) task.commands=v;else effects.commands=v;});
         longText.active=!readOnly;
-        button(x+9,height-59,w-18,19,task!=null?"‹ 返回任务奖励":"‹ 返回奖励与效果",this::onClose);
+        button(x+9,height-59,w-18,19,task!=null?"‹ "+tr("qiying.command.back_to_quest_rewards"):"‹ "+tr("qiying.command.back_to_rewards_effects"),this::onClose);
     }
     private NpcConfig.Point here() {
         var t=new NpcConfig.Point();
@@ -1109,6 +1210,66 @@ final class NpcEditorScreen extends Screen {
         }
         return t;
     }
+    static boolean picking() {return pickingEditor!=null;}
+    static void cancelPick() {pickingEditor=null;}
+    private void pickBlock() {
+        if(saving || minecraft.player==null || minecraft.level==null) return;
+        pickingEditor=this;
+        minecraft.setScreen(null);
+        minecraft.player.displayClientMessage(Component.literal(tr("qiying.goal.right_click_a_block_to_select")),true);
+    }
+    static void picked(Minecraft mc,BlockRef.Hit hit) {
+        var editor=pickingEditor;
+        cancelPick();
+        if(editor==null || mc.level==null || mc.player==null) return;
+        var g=editor.goalEdit;
+        if(hit==null || hit.state().isAir()) {
+            editor.status=editor.dirty?tr("qiying.goal.selection_canceled_unsaved_changes"):tr("qiying.goal.selection_canceled");
+        } else {
+            var ref=hit.ref();
+            var dim=mc.level.dimension().location().toString();
+            // Re-selecting a moving goal must not change the key used for existing progress.
+            if(!dim.equals(g.point.dimension) || !ref.equals(g.point.ref())) {
+                var pos=ref.block();
+                g.point.unbind();
+                if(ref.moving()) {
+                    g.point.bound=g.point.picked=ref;
+                    var center=CreateTargetClient.center(ref,1);
+                    pos=BlockPos.containing(center!=null?center:hit.location());
+                }
+                g.point.dimension=dim;
+                g.point.x=pos.getX();g.point.y=pos.getY();g.point.z=pos.getZ();
+            }
+            g.target=hit.type();
+            editor.change();
+            editor.status=(ref.moving()?tr("qiying.goal.linked_moving_block")+" · ":tr("qiying.goal.selected")+" · ")+NpcLabels.block(g.target);
+        }
+        mc.setScreen(editor);
+    }
+    private void blockSelection(NpcConfig.Point t) {
+        var ref=t.bound;
+        if(ref==null) {
+            act(tr("qiying.goal.pick_in_world"),this::pickBlock);
+            point(t);
+            return;
+        }
+        row("",(p,yy)->{
+            int half=p[1]/2;
+            button(p[0],yy,half-2,18,tr("qiying.goal.pick_in_world"),this::pickBlock);
+            button(p[0]+half,yy,p[1]-half,18,tr("qiying.goal.enter_coordinates"),()->{
+                if(!ref.moving()) {
+                    var pos=ref.block();
+                    t.x=pos.getX();t.y=pos.getY();t.z=pos.getZ();
+                } else if(BlockRef.create() && minecraft.level!=null && t.dimension.equals(minecraft.level.dimension().location().toString())) {
+                    var center=CreateTargetClient.center(ref,1);
+                    if(center!=null) {t.x=Math.floor(center.x);t.y=Math.floor(center.y);t.z=Math.floor(center.z);}
+                }
+                t.unbind();change();relayout();
+            });
+        });
+        info((ref.moving()?tr("qiying.goal.create_local_coordinates")+" ":tr("qiying.goal.placed_world_coordinates")+" ")+ref.block().toShortString()+" · "+t.dimension);
+        if(ref.moving() && !goalEdit.type.equals("CLICK")) info(tr("qiying.goal.place_and_break_count_after_the"));
+    }
     private void point(NpcConfig.Point t) {
         boolean block=goalEdit!=null && goalEdit.block();
         row("",(p,yy)->{
@@ -1118,19 +1279,19 @@ final class NpcEditorScreen extends Screen {
                 String axis="XYZ".substring(j,j+1);
                 workspaceLabel(left,yy+5,axis);
                 double d=k==0?t.x:k==1?t.y:t.z;
-                var box=workspaceField(left+10,yy,p[1]/3-13,axis+" 坐标",()->block?Integer.toString((int)Math.floor(d)):Double.toString(d),v->{
+                var box=workspaceField(left+10,yy,p[1]/3-13,axis+" "+tr("qiying.goal.coordinates"),()->block?Integer.toString((int)Math.floor(d)):Double.toString(d),v->{
                     double value;
                     try {value=Double.parseDouble(v);}catch(NumberFormatException ignored){value=0;}
                     if(k==0)t.x=value;else if(k==1)t.y=value;else t.z=value;
                 },24);
                 box.setFilter(v->v.matches(block?"-?[0-9]{0,8}":"-?[0-9]*([.][0-9]*)?"));
-                box.setTooltip(Tooltip.create(Component.literal("手动填写 "+axis+" 坐标，可输入负数")));
+                box.setTooltip(Tooltip.create(Component.literal(tr("qiying.goal.manual_input")+" "+axis+" "+tr("qiying.goal.coordinate_negative_values_allowed"))));
             }
         });
         row("",(p,yy)->{
-            workspaceLabel(p[0],yy+5,"维度");
-            workspaceField(p[0]+27,yy,p[1]-107,"维度",()->t.dimension,v->t.dimension=v,220);
-            button(p[0]+p[1]-76,yy,76,18,"用脚下坐标",()->{
+            int dim=fieldLabel(p[0],yy,tr("qiying.goal.dimension"),p[1]-80);
+            workspaceField(p[0]+dim,yy,p[1]-80-dim,tr("qiying.goal.dimension"),()->t.dimension,v->t.dimension=v,220);
+            button(p[0]+p[1]-76,yy,76,18,tr("qiying.goal.my_position"),()->{
                 var pos=here();t.dimension=pos.dimension;t.x=pos.x;t.y=pos.y;t.z=pos.z;
                 if(block) {t.x=Math.floor(t.x);t.y=Math.floor(t.y);t.z=Math.floor(t.z);}
                 change();relayout();
@@ -1140,14 +1301,14 @@ final class NpcEditorScreen extends Screen {
     private void goalHint(NpcConfig.Goal g) {
         row("",(p,yy)->{
             int x=p[0],end=x+p[1];
-            workspaceLabel(x,yy+5,"目标提示");
-            var box=workspaceField(x+45,yy,p[1]-145,"目标提示",()->g.hint,v->g.hint=v,180);
+            int span=fieldLabel(x,yy,tr("qiying.goal.goal_text"),p[1]-100);
+            var box=workspaceField(x+span,yy,p[1]-100-span,tr("qiying.goal.goal_text"),()->g.hint,v->g.hint=v,180);
             box.moveCursorToStart(false);
-            box.setTooltip(Tooltip.create(Component.literal("留空自动生成。自定义文字显示在日志和左侧追踪，进度由系统另算。")));
-            var edit=button(end-97,yy,56,18,"编辑原文",()->{
+            box.setTooltip(Tooltip.create(Component.literal(tr("qiying.goal.text_help"))));
+            var edit=button(end-97,yy,56,18,tr("qiying.goal.edit_text"),()->{
                 box.setValue(NpcLabels.generated(g,npcNames));box.moveCursorToStart(false);setFocused(box);
             });
-            var reset=button(end-39,yy,39,18,"还原",()->box.setValue(""));
+            var reset=button(end-39,yy,39,18,tr("qiying.home.reset_skin"),()->box.setValue(""));
             addRenderableOnly((graphics,mx,my,dt)->{
                 edit.active=g.hint.isBlank();reset.active=!edit.active;
                 if(edit.active) box.setHint(Component.literal(font.plainSubstrByWidth(NpcLabels.generated(g,npcNames),box.getInnerWidth())));
@@ -1157,16 +1318,15 @@ final class NpcEditorScreen extends Screen {
     private void timerFields(NpcConfig.Goal g) {
         row("",(p,yy)->{
             int w=p[1]/2;
-            String name=g.deadline()?"限时时长":g.days()?"等到第几天":g.waiting()?"等待时长":"连续停留";
-            int label=font.width(name)+6;
-            workspaceLabel(p[0],yy+5,name);
+            String name=g.deadline()?tr("qiying.goal.time_limit"):g.days()?tr("qiying.goal.wait_until_day"):g.waiting()?tr("qiying.goal.wait_time"):tr("qiying.goal.stay_duration");
+            int label=fieldLabel(p[0],yy,name,w-3);
             var field=workspaceField(p[0]+label,yy,w-label-3,name,()->g.timeValue==0?"":Integer.toString(g.timeValue),
                 v->g.timeValue=v.isBlank()?0:Integer.parseInt(v),6);
             field.setFilter(v->v.matches("[0-9]{0,6}"));
-            field.setHint(Component.literal(g.waiting() || g.deadline()?"至少填 1":"留空即到达"));
+            field.setHint(Component.literal(g.waiting() || g.deadline()?tr("qiying.goal.at_least_1"):tr("qiying.goal.blank_for_arrival")));
             String[] units=g.deadline()?new String[]{"SECONDS","MINUTES","HOURS"}:
                 g.waiting()?new String[]{"SECONDS","MINUTES","DAYS"}:new String[]{"SECONDS","MINUTES"};
-            String[] labels={"秒","分钟",g.deadline()?"小时":"第几天"};
+            String[] labels={tr("qiying.goal.seconds"),tr("qiying.goal.minutes"),g.deadline()?tr("qiying.goal.hours"):tr("qiying.goal.day_number")};
             for(int i=0;i<units.length;i++) {
                 String value=units[i];
                 button(p[0]+w+w*i/units.length,yy,w/units.length-2,18,(g.timeUnit.equals(value)?"◆ ":"")+labels[i],()->{
@@ -1174,12 +1334,12 @@ final class NpcEditorScreen extends Screen {
                 });
             }
         });
-        if(g.location()) info("留空或 0 表示到达即可。离开或下线会重置未完成的停留时间。");
+        if(g.location()) info(tr("qiying.goal.stay_help"));
     }
     private void killAreaFields(NpcConfig.Goal g) {
         String[] areas={"ANY","POSITION","BIOME","STRUCTURE"};
-        String[] labels={"不限","坐标","群系","结构"};
-        row("击杀范围",(p,yy)->{
+        String[] labels={tr("qiying.goal.any"),tr("qiying.goal.coordinates"),tr("qiying.goal.biome"),tr("qiying.goal.structure")};
+        row(tr("qiying.goal.kill_area"),(p,yy)->{
             for(int i=0;i<areas.length;i++) {
                 String area=areas[i];
                 button(p[0]+i*p[1]/4,yy,p[1]/4-2,18,(g.killArea.equals(area)?"◆ ":"")+labels[i],()->{
@@ -1200,33 +1360,33 @@ final class NpcEditorScreen extends Screen {
             point(g.point);
         } else if(!g.killArea.equals("ANY")) {
             boolean biome=g.killArea.equals("BIOME");
-            String name=biome?"群系":"结构";
+            String name=biome?tr("qiying.goal.biome"):tr("qiying.goal.structure");
             row("",(p,yy)->{
                 int width=Math.min(94,p[1]/3);
-                button(p[0],yy,width,18,"选择"+name+" ›",()->{
+                button(p[0],yy,width,18,tr("qiying.goal.select")+" "+name+" ›",()->{
                     if(biome) pick("killArea"); else request("killArea","STRUCTURE");
                 });
-                var box=workspaceField(p[0]+width+4,yy,p[1]-width-4,name+"编号或标签",()->g.areaId,v->g.areaId=v,220);
-                box.setTooltip(Tooltip.create(Component.literal("可手填"+name+"编号或以 # 开头的标签")));
+                var box=workspaceField(p[0]+width+4,yy,p[1]-width-4,name+" "+tr("qiying.goal.id_or_tag"),()->g.areaId,v->g.areaId=v,220);
+                box.setTooltip(Tooltip.create(Component.literal(tr("qiying.goal.enter_manually")+" · "+name+" "+tr("qiying.goal.id_or_tag_starting_with"))));
             });
         }
-        if(!g.killArea.equals("ANY")) info("按生物死亡地点判定，远程击杀也有效。");
+        if(!g.killArea.equals("ANY")) info(tr("qiying.goal.uses_the_mob_s_death_location"));
     }
     private void goalForm() {
         var g=goalEdit;
         var q=c.quests.get(quest);
         row("",(p,yy)->{
-            button(p[0],yy,p[1]/2-2,19,"‹ 返回目标",this::onClose);
-            button(p[0]+p[1]/2,yy,p[1]/2,19,"删除目标",()->askDelete("移除此目标？已接任务也会采用新要求。",()->{
+            button(p[0],yy,p[1]/2-2,19,"‹ "+tr("qiying.goal.back_to_goals"),this::onClose);
+            button(p[0]+p[1]/2,yy,p[1]/2,19,tr("qiying.goal.delete_goal"),()->askDelete(tr("qiying.goal.remove"),()->{
                 q.goals.remove(g); goalEdit=null;page=0;change();relayout();
             }));
         });
         String[] types={"KILL","ITEM","POSITION","STRUCTURE","BIOME","TALK","CLICK","PLACE","BREAK","CRAFT","ADVANCEMENT","QUEST","WAIT","LIMIT"};
-        String[] labels={"击杀生物","交付物品","到达坐标","访问结构","到达群系","与 NPC 对话","点击方块","放置方块","破坏方块","合成物品","达成进度","完成任务","等待","限时"};
+        String[] labels={tr("qiying.goal.kill_mob"),tr("qiying.goal.deliver_items"),tr("qiying.goal.reach_position"),tr("qiying.goal.visit_structure"),tr("qiying.goal.reach_biome"),tr("qiying.goal.talk_to_npc"),tr("qiying.goal.click_block"),tr("qiying.goal.place_block"),tr("qiying.goal.break_block"),tr("qiying.goal.craft_item"),tr("qiying.goal.earn_advancement"),tr("qiying.goal.complete_quest"),tr("qiying.goal.wait"),tr("qiying.goal.deadline")};
         String[] defaults={"minecraft:zombie","minecraft:apple","","#minecraft:village","minecraft:plains","",
             "minecraft:stone","minecraft:stone","minecraft:stone","minecraft:crafting_table","","","",""};
         int typeIndex=Math.max(0,Arrays.asList(types).indexOf(g.type));
-        act(choosingType?"‹ 返回目标设置":"目标类型 · "+labels[typeIndex]+"    ▾",()->{choosingType=!choosingType;page=0;relayout();});
+        act(choosingType?"‹ "+tr("qiying.goal.back_to_goal_settings"):tr("qiying.goal.goal_type")+" · "+labels[typeIndex]+"    ▾",()->{choosingType=!choosingType;page=0;relayout();});
         if(choosingType) {
             for(int i=0;i<types.length;i+=3) {
                 int start=i;
@@ -1235,7 +1395,7 @@ final class NpcEditorScreen extends Screen {
                         int k=j;
                         button(p[0]+(j-start)*p[1]/3,yy,p[1]/3-2,19,(g.type.equals(types[j])?"◆ ":"")+labels[j],()->{
                             if(types[k].equals("LIMIT") && !g.deadline() && q.deadline()!=null) {
-                                status="该任务已有限时，请编辑原限时目标";return;
+                                status=tr("qiying.goal.edit_the_existing_time_limit_instead");return;
                             }
                             choosingType=false;page=0;
                             if(g.type.equals(types[k])) {relayout();return;}
@@ -1255,55 +1415,56 @@ final class NpcEditorScreen extends Screen {
         goalHint(g);
         if(g.deadline()) {
             timerFields(g);
-            flag("超时后可重接",()->g.retryOnTimeout,v->g.retryOnTimeout=v);
-            info("接取起按现实时间倒计时，离线也计时。请在到期前交付。");
-            info(g.retryOnTimeout?"超时后可从头再试。":"超时后该玩家无法重接，管理员可重置。");
-            info("成功后"+(q.repeatable?"可再次接取":"不可再接")+"，可在「衔接」修改。");
+            flag(tr("qiying.goal.retry_on_timeout"),()->g.retryOnTimeout,v->g.retryOnTimeout=v);
+            info(tr("qiying.goal.deadline_help"));
+            info(g.retryOnTimeout?tr("qiying.goal.retry_from_scratch_after_timeout"):tr("qiying.goal.timeout_locks_the_quest_until_an"));
+            info(tr("qiying.goal.after_success")+" · "+(q.repeatable?tr("qiying.goal.repeatable"):tr("qiying.goal.cannot_repeat"))+tr("qiying.goal.change_under_links"));
             return;
         }
         if(g.waiting()) {
-            row("计时依据",(p,yy)->{
+            row(tr("qiying.goal.clock"),(p,yy)->{
                 int half=p[1]/2;
-                button(p[0],yy,half-2,18,(g.realTime?"◆ ":"")+"现实时间",()->{g.realTime=true;change();relayout();});
-                button(p[0]+half,yy,half,18,(!g.realTime?"◆ ":"")+"游戏时间",()->{g.realTime=false;change();relayout();});
+                button(p[0],yy,half-2,18,(g.realTime?"◆ ":"")+tr("qiying.goal.real_time"),()->{g.realTime=true;change();relayout();});
+                button(p[0]+half,yy,half,18,(!g.realTime?"◆ ":"")+tr("qiying.goal.game_time"),()->{g.realTime=false;change();relayout();});
             });
             timerFields(g);
-            info(g.days()?"接取当天算第 1 天。第 3 天即跨过两次日期分界。":"从接取时开始计时，放弃后再接会重新计时。");
-            info(g.realTime?"按服务器当地时间计算，离线期间也计时。":g.days()?"按主世界清晨换日，睡过夜晚也会跨天。":"按世界运行时间计算，每 20 游戏刻为 1 秒。");
+            info(g.days()?tr("qiying.goal.day_help"):tr("qiying.goal.starts_at_acceptance_abandoning_and_accepting"));
+            info(g.realTime?tr("qiying.goal.uses_server_local_time_and_counts"):g.days()?tr("qiying.goal.day_game_help"):tr("qiying.goal.uses_world_ticks_20_ticks_equal"));
             return;
         }
         if(g.block() || g.type.equals("POSITION")) {
             if(g.point==null) g.point=here();
-            point(g.point);
+            if(g.block()) blockSelection(g.point);
+            else point(g.point);
         }
         if(g.type.equals("POSITION")) {
-            num("半径（格）",()->g.radius,v->g.radius=Math.clamp(v,1,512));timerFields(g);return;
+            num(tr("qiying.goal.radius_blocks"),()->g.radius,v->g.radius=Math.clamp(v,1,512));timerFields(g);return;
         }
         if(g.block()) {
             row("",(p,yy)->{
                 int w=Math.min(86,p[1]/4);
-                workspaceLabel(p[0],yy+5,"方块 ID");
-                workspaceField(p[0]+42,yy,p[1]-2*w-49,"资源编号",()->g.target,v->g.target=v,220);
+                int span=fieldLabel(p[0],yy,tr("qiying.goal.block_id"),p[1]-2*w-7);
+                workspaceField(p[0]+span,yy,p[1]-2*w-7-span,tr("qiying.goal.resource_id"),()->g.target,v->g.target=v,220);
                 bagButton(p[0]+p[1]-2*w-3,yy,w,BackpackPicker.Mode.BLOCK,v->g.target=v,null);
-                button(p[0]+p[1]-w,yy,w,18,"选择方块 ›",()->pick("target"))
-                    .setTooltip(Tooltip.create(Component.literal("方块坐标按格向下取整，目标附近会显示金色粒子框。")));
+                button(p[0]+p[1]-w,yy,w,18,tr("qiying.goal.pick_block")+" ›",()->pick("target"))
+                    .setTooltip(Tooltip.create(Component.literal(tr("qiying.goal.position_help"))));
             });
             row("",(p,yy)->{
                 boolean click=g.type.equals("CLICK");
-                number(p[0],yy,click?p[1]/2-2:p[1],"次数（默认 1）",()->g.count,v->g.count=v,1,9999);
-                if(click) button(p[0]+p[1]/2+2,yy,p[1]/2-2,18,"点击方式 · "+(g.button.equals("RIGHT")?"右击":"左击")+"  ›",()->{
+                number(p[0],yy,click?p[1]/2-2:p[1],tr("qiying.goal.count_default_1"),()->g.count,v->g.count=v,1,9999);
+                if(click) button(p[0]+p[1]/2+2,yy,p[1]/2-2,18,tr("qiying.goal.click_type")+" · "+(g.button.equals("RIGHT")?tr("qiying.goal.right_click"):tr("qiying.goal.left_click"))+"  ›",()->{
                     g.button=g.button.equals("RIGHT")?"LEFT":"RIGHT";change();relayout();
                 });
             });
             if(g.type.equals("CLICK")) {
-                goalItem("主手物品 · "+(g.held.isEmpty()?"不限":NpcLabels.item(g.held)),"held",v->g.held=v);
+                goalItem(tr("qiying.gear.main_hand_item")+" · "+(g.held.isEmpty()?tr("qiying.goal.any"):NpcLabels.item(g.held)),"held",v->g.held=v);
                 row("",(p,yy)->{
-                    workspaceLabel(p[0],yy+5,"长按（秒）");
-                    var box=workspaceField(p[0]+54,yy,p[1]/2-56,"长按时间",()->g.seconds==0?"":Double.toString(g.seconds),
+                    int span=fieldLabel(p[0],yy,tr("qiying.goal.hold_s"),p[1]/2-2);
+                    var box=workspaceField(p[0]+span,yy,p[1]/2-2-span,tr("qiying.goal.hold_duration"),()->g.seconds==0?"":Double.toString(g.seconds),
                         v->g.seconds=v.isEmpty() || v.equals(".")?0:Math.min(3600,Double.parseDouble(v)),7);
                     box.setFilter(v->v.matches("[0-9]{0,4}([.][0-9]{0,2})?"));
-                    box.setHint(Component.literal("留空为单击"));
-                    button(p[0]+p[1]/2+2,yy,p[1]/2-2,18,"长按进度条 · "+(g.progressBar?"开启":"关闭"),()->{
+                    box.setHint(Component.literal(tr("qiying.goal.blank_for_one_click")));
+                    button(p[0]+p[1]/2+2,yy,p[1]/2-2,18,tr("qiying.goal.hold_progress_bar")+" · "+(g.progressBar?tr("qiying.ui.on"):tr("qiying.disguise.off")),()->{
                         g.progressBar=!g.progressBar;change();relayout();
                     });
                 });
@@ -1313,34 +1474,33 @@ final class NpcEditorScreen extends Screen {
         if(g.type.equals("KILL")) {
             row("",(p,yy)->{
                 int width=Math.min(94,p[1]/3);
-                button(p[0],yy,width,18,"选择生物 ›",()->pick("target"));
-                workspaceField(p[0]+width+4,yy,p[1]-width-4,"生物编号",()->g.target,v->g.target=v,220);
+                button(p[0],yy,width,18,tr("qiying.goal.pick_mob")+" ›",()->pick("target"));
+                workspaceField(p[0]+width+4,yy,p[1]-width-4,tr("qiying.home.entity_id"),()->g.target,v->g.target=v,220);
             });
             row("",(p,yy)->{
                 int w=g.killPoint()?p[1]/2-3:p[1];
-                number(p[0],yy,w,"需要数量",()->g.count,v->g.count=v,1,9999);
-                if(g.killPoint()) number(p[0]+w+6,yy,w,"半径（格）",()->g.radius,v->g.radius=v,1,512);
+                number(p[0],yy,w,tr("qiying.goal.required_count"),()->g.count,v->g.count=v,1,9999);
+                if(g.killPoint()) number(p[0]+w+6,yy,w,tr("qiying.goal.radius_blocks"),()->g.radius,v->g.radius=v,1,512);
             });
             killAreaFields(g);
             return;
         }
-        String target="选择目标 ›  "+NpcLabels.generated(g,npcNames);
+        String target=tr("qiying.goal.pick_target")+" ›  "+NpcLabels.generated(g,npcNames);
         if(g.type.equals("ITEM") || g.type.equals("CRAFT")) goalItem(target,"target",v->g.target=v);
         else act(target,()->{
             if(Set.of("TALK","STRUCTURE","ADVANCEMENT").contains(g.type)) request("target",g.type);
             else pick("target");
         });
-        field(g.type.equals("TALK")?"NPC 档案编号":g.type.equals("QUEST")?"任务编号":"资源编号",()->g.target,v->g.target=v,220);
+        field(g.type.equals("TALK")?tr("qiying.goal.npc_profile_id"):g.type.equals("QUEST")?tr("qiying.goal.quest_id"):tr("qiying.goal.resource_id"),()->g.target,v->g.target=v,220);
         if(g.type.equals("ITEM") || g.type.equals("CRAFT"))
-            num("需要数量",()->g.count,v->g.count=Math.clamp(v,1,9999));
+            num(tr("qiying.goal.required_count"),()->g.count,v->g.count=Math.clamp(v,1,9999));
         if(g.location()) timerFields(g);
-        if(g.type.equals("TALK")) info("按距离排序。追踪时显示玩家距离，约数为上次记录的位置。");
-        if(g.type.equals("STRUCTURE")) info("任意村庄可用 #minecraft:village");
-        if(g.type.equals("ITEM")) act("配置交付 NPC 和对话选项 ›",()->nav(()->{goalEdit=null;taskPart=3;}));
+        if(g.type.equals("TALK")) info(tr("qiying.goal.range_help"));
+        if(g.type.equals("STRUCTURE")) info(tr("qiying.goal.use_minecraft_village_for_any_village"));
+        if(g.type.equals("ITEM")) act(tr("qiying.goal.set_turn_in_npc_and_dialogue")+" ›",()->nav(()->{goalEdit=null;taskPart=3;}));
     }
     private void number(int px,int py,int pw,String label,IntSupplier get,IntConsumer set,int min,int max) {
-        int labelW=font.width(label)+5;
-        workspaceLabel(px,py+5,label);
+        int labelW=fieldLabel(px,py,label,pw);
         var box=workspaceField(px+labelW,py,pw-labelW,label,()->Integer.toString(get.getAsInt()),s->{
             try {set.accept(Math.clamp(Integer.parseInt(s),min,max));} catch(NumberFormatException ignored) {}
         },6);
@@ -1349,29 +1509,30 @@ final class NpcEditorScreen extends Screen {
     }
     private void dialogue() {
         if(trade>=0 && trade<c.trades.size()) {
-            var t=c.trades.get(trade); act("‹ 返回交易列表",() -> nav(() -> trade=-1));
-            inventoryField("支付物品",()->t.cost,v->t.cost=v,n->t.costCount=n); num("支付数量",() -> t.costCount,v -> t.costCount=v);
-            inventoryField("出售物品",()->t.result,v->t.result=v,n->t.resultCount=n); num("出售数量",() -> t.resultCount,v -> t.resultCount=v); num("可交易次数",() -> t.uses,v -> t.uses=v);
-            act("删除交易条目",() -> askDelete("确定删除这条交易？",()->nav(()->{c.trades.remove(trade);trade=-1;change();})));return;
+            var t=c.trades.get(trade); act("‹ "+tr("qiying.trade.back_to_trades"),() -> nav(() -> trade=-1));
+            inventoryField(tr("qiying.trade.payment_item"),()->t.cost,v->t.cost=v,n->t.costCount=n); num(tr("qiying.trade.price"),() -> t.costCount,v -> t.costCount=v);
+            inventoryField(tr("qiying.trade.item_for_sale"),()->t.result,v->t.result=v,n->t.resultCount=n); num(tr("qiying.trade.sale_count"),() -> t.resultCount,v -> t.resultCount=v); num(tr("qiying.trade.max_uses"),() -> t.uses,v -> t.uses=v);
+            act(tr("qiying.trade.delete_trade"),() -> askDelete(tr("qiying.trade.delete_this_trade"),()->nav(()->{c.trades.remove(trade);trade=-1;change();})));return;
         }
-        act("‹ 返回对话",()->nav(()->dialogueSettings=false));
-        flag("对话面对玩家",()->c.facePlayer,v->c.facePlayer=v);
-        if(!c.dialogue.isEmpty()) act("开场段落 · "+c.opening,()->pick("opening"));
-        if(NpcConfig.sequence(c.finale).size()<8) act("追加结束动作 · "+NpcConfig.sequence(c.finale).size()+" / 8",()->pick("finale"));
-        field("结束动作顺序",()->c.finale,s->c.finale=s,1290);
-        if(!c.finale.isBlank()) act("撤销末尾动作",()->{var group=new ArrayList<>(NpcConfig.sequence(c.finale));if(!group.isEmpty())group.removeLast();c.finale=String.join(",",group);change();relayout();});
-        if(c.trades.size()<24) act("＋ 添加交易条目",()->nav(()->{c.trades.add(new NpcConfig.Trade());trade=c.trades.size()-1;change();}));
+        act("‹ "+tr("qiying.trade.back_to_dialogue"),()->nav(()->dialogueSettings=false));
+        flag(tr("qiying.ai.face_speaker"),()->c.facePlayer,v->c.facePlayer=v);
+        if(!c.dialogue.isEmpty()) act(tr("qiying.trade.opening_node")+" · "+c.opening,()->pick("opening"));
+        if(NpcConfig.sequence(c.finale).size()<8) act(tr("qiying.trade.add_ending_action")+" · "+NpcConfig.sequence(c.finale).size()+" / 8",()->pick("finale"));
+        field(tr("qiying.trade.ending_sequence"),()->c.finale,s->c.finale=s,1290);
+        if(!c.finale.isBlank()) act(tr("qiying.trade.undo_last_action"),()->{var group=new ArrayList<>(NpcConfig.sequence(c.finale));if(!group.isEmpty())group.removeLast();c.finale=String.join(",",group);change();relayout();});
+        if(c.trades.size()<24) act("＋ "+tr("qiying.trade.add_trade"),()->nav(()->{c.trades.add(new NpcConfig.Trade());trade=c.trades.size()-1;change();}));
         for(int i=0;i<c.trades.size();i++) {
             int idx=i;var t=c.trades.get(i);
-            act("交易 · "+itemLabel(t.cost)+" × "+t.costCount+" → "+itemLabel(t.result)+" × "+t.resultCount,()->nav(()->trade=idx));
+            act(tr("qiying.dialogue.trade")+" · "+itemLabel(t.cost)+" × "+t.costCount+" → "+itemLabel(t.result)+" × "+t.resultCount,()->nav(()->trade=idx));
         }
     }
     private void bagButton(int left,int top,int width,BackpackPicker.Mode mode,Consumer<String> set,IntConsumer amount) {
-        button(left,top,width,18,width>=60?"从背包选择":"背包",()->{
+        String caption=tr("qiying.item.from_inventory");
+        button(left,top,width,18,width>=font.width(caption)+8?caption:tr("qiying.item.bag"),()->{
             resetPicker(); picker="backpack";pickPage=0;pickerValues=List.of();
             backpack=new BackpackPicker(mode,set,amount,()->{change();resetPicker();relayout();});
             relayout();
-        }).setTooltip(Tooltip.create(Component.literal("从背包选择 · 保留原物品")));
+        }).setTooltip(Tooltip.create(Component.literal(tr("qiying.item.pick_from_inventory_keeps_the_original"))));
     }
     private void goalItem(String label,String key,Consumer<String> set) {
         row("",(p,yy)->{
@@ -1396,7 +1557,7 @@ final class NpcEditorScreen extends Screen {
             void update(String value) {
                 stack=RewardItems.parse(minecraft.level.registryAccess(),value);
                 boolean invalid=!value.isBlank() && stack.isEmpty();
-                name=value.isBlank()?"未选择":invalid?"检查 ID 或组件":stack.getHoverName().getString();
+                name=value.isBlank()?tr("qiying.gear.not_selected"):invalid?tr("qiying.item.check_id_or_components"):stack.getHoverName().getString();
                 color=invalid?0xff91251d:value.isBlank()?RpgUi.MUTED:RpgUi.MINT;
             }
             void draw(GuiGraphics g,int mx,int my) {
@@ -1413,26 +1574,26 @@ final class NpcEditorScreen extends Screen {
         var caption=new Caption();caption.update(get.get());
         addRenderableOnly((g,mx,my,t)->caption.draw(g,mx,my));
         var box=workspaceField(left+indent,top,pickX-left-indent-3,label,get,v->{set.accept(v);caption.update(v);},RewardItems.LIMIT);
-        box.setHint(Component.literal("物品 ID[组件]"));
+        box.setHint(Component.literal(tr("qiying.item.item_id_components")));
         box.moveCursorToStart(false);
-        button(pickX,top,bw,18,bw>=49?"选择物品":"列表",()->{
+        button(pickX,top,bw,18,bw>=49?tr("qiying.item.pick_item"):tr("qiying.item.list"),()->{
             pick("rewardItem");
             itemSelection=value->{
                 String original=get.get();
                 int bracket=original.indexOf('[');
                 if(bracket<0 || !value.equals(NpcConfig.id(original.substring(0,bracket)))) set.accept(value);
             };
-        }).setTooltip(Tooltip.create(Component.literal("按名称或 ID 搜索物品，选中后可继续填写组件")));
+        }).setTooltip(Tooltip.create(Component.literal(tr("qiying.item.search_by_name_or_id_you"))));
         bagButton(pickX+bw+3,top,bw,BackpackPicker.Mode.STACK,set,amount);
-        if(potion) button(left+width-bw,top,bw,18,bw>=49?"治疗药水":"治疗",()->{
+        if(potion) button(left+width-bw,top,bw,18,bw>=49?tr("qiying.item.healing_potion"):tr("qiying.item.heal"),()->{
             box.setValue(RewardItems.HEALING);box.moveCursorToStart(false);setFocused(box);
-        }).setTooltip(Tooltip.create(Component.literal("填入治疗药水的物品 ID 和组件")));
+        }).setTooltip(Tooltip.create(Component.literal(tr("qiying.item.fill_in_the_healing_potion_id"))));
     }
     private void reward(NpcConfig.Reward r) {
         row("",(p,yy)->{
             int half=p[1]/2;
-            button(p[0],yy,half-2,19,tab==3?"‹ 返回奖励与效果":"‹ 返回任务奖励",this::onClose);
-            button(p[0]+half+1,yy,p[1]-half-1,19,"＋ 添加奖励物品  "+r.size()+"/"+NpcConfig.Reward.MAX_ITEMS,()->{
+            button(p[0],yy,half-2,19,tab==3?"‹ "+tr("qiying.command.back_to_rewards_effects"):"‹ "+tr("qiying.command.back_to_quest_rewards"),this::onClose);
+            button(p[0]+half+1,yy,p[1]-half-1,19,"＋ "+tr("qiying.item.add_reward_item")+"  "+r.size()+"/"+NpcConfig.Reward.MAX_ITEMS,()->{
                 r.addItem();page=(r.size()-1)/Math.max(1,(height-81)/22-1);change();relayout();
             }).active=r.size()<NpcConfig.Reward.MAX_ITEMS;
         });
@@ -1441,13 +1602,13 @@ final class NpcEditorScreen extends Screen {
             var entry=r.entry(i);
             row("",(p,yy)->{
                 int right=p[0]+p[1],del=p[1]>=370?46:31,qty=p[1]>=370?55:40;
-                var delete=button(right-del,yy,del,18,"删除",()->{
+                var delete=button(right-del,yy,del,18,tr("qiying.ai.delete"),()->{
                     Runnable remove=()->{r.removeItem(index);change();relayout();};
                     if(entry.item.isBlank()) remove.run();
-                    else askDelete("删除第 "+(index+1)+" 项物品奖励？其他奖励将保留。",remove);
+                    else askDelete(tr("qiying.item.remove_reward", (index+1)),remove);
                 });
                 delete.active=r.size()>1 || !entry.item.isBlank();
-                itemField(p[0],yy,p[1]-qty-del-6,"奖励物品",()->entry.item,v->{
+                itemField(p[0],yy,p[1]-qty-del-6,tr("qiying.reward.reward_item"),()->entry.item,v->{
                     entry.item=v;
                     delete.active=r.size()>1 || !v.isBlank();
                 },n->entry.count=n,true,false);
@@ -1456,16 +1617,16 @@ final class NpcEditorScreen extends Screen {
         }
         row("",(p,yy)->{
             int half=p[1]/2;
-            number(p[0],yy,half-2,"奖励经验",()->r.xp,v->r.xp=v,0,5000);
-            workspaceLabel(p[0]+half+2,yy+5,"进度");
-            workspaceField(p[0]+half+29,yy,p[1]-half-29,"奖励进度编号",()->r.advancement,v->r.advancement=v,220);
+            number(p[0],yy,half-2,tr("qiying.item.xp_reward"),()->r.xp,v->r.xp=v,0,5000);
+            int span=fieldLabel(p[0]+half+2,yy,tr("qiying.reward.advancement"),p[1]-half-2);
+            workspaceField(p[0]+half+2+span,yy,p[1]-half-2-span,tr("qiying.item.advancement_id"),()->r.advancement,v->r.advancement=v,220);
         });
         row("",(p,yy)->{
             int half=p[1]/2;
-            number(p[0],yy,half-2,"阵营好感",()->r.factionFavor,v->r.factionFavor=v,-1000,1000);
-            number(p[0]+half+2,yy,p[1]-half-2,"个人好感",()->r.npcFavor,v->r.npcFavor=v,-1000,1000);
+            number(p[0],yy,half-2,tr("qiying.reward.faction_favor"),()->r.factionFavor,v->r.factionFavor=v,-1000,1000);
+            number(p[0]+half+2,yy,p[1]-half-2,tr("qiying.reward.npc_favor"),()->r.npcFavor,v->r.npcFavor=v,-1000,1000);
         });
-        info(tab==3?"每位玩家限领一次。空白行不发放，物品数量为 1 至 64。":"每次成功交付时发放。空白行不发放，物品数量为 1 至 64。");
+        info(tab==3?tr("qiying.item.once_per_player_blank_rows_skipped"):tr("qiying.item.each_successful_turn_in_blank_rows"));
     }
     private String customId = "", customEnemies = "";
     private boolean customPlayers;
@@ -1486,7 +1647,7 @@ final class NpcEditorScreen extends Screen {
     }
     private void faction() {
         String[] ids = {NpcConfig.FRIENDLY, NpcConfig.NEUTRAL, NpcConfig.HOSTILE, ""};
-        String[] labels = {"友好", "中立", "敌对", "自定义"};
+        String[] labels = {tr("qiying.faction.friendly"), tr("qiying.faction.neutral"), tr("qiying.faction.hostile"), tr("qiying.faction.custom")};
         boolean preset = NpcConfig.preset(c.faction);
         row("", (p,y) -> {
             for (int i=0; i<ids.length; i++) {
@@ -1496,36 +1657,36 @@ final class NpcEditorScreen extends Screen {
                 button(left,y,right-left-2,19,(selected ? "◆ " : "")+labels[i],() -> chooseFaction(id));
             }
         });
-        flag("主动攻击敌对目标",() -> c.aggressive,v -> c.aggressive=v);
+        flag(tr("qiying.ai.attack_enemies"),() -> c.aggressive,v -> c.aggressive=v);
         switch (c.faction) {
             case NpcConfig.FRIENDLY -> {
-                info("敌人：敌对阵营的 NPC 和僵尸、骷髅、苦力怕等怪物");
-                info("玩家无法伤害友好 NPC，包含近战和投射物");
+                info(tr("qiying.faction.enemies_include_hostile_npcs_zombies_skeletons"));
+                info(tr("qiying.faction.players_cannot_hurt_friendly_npcs_with"));
             }
-            case NpcConfig.NEUTRAL -> info("默认无敌人，不主动攻击玩家或原版生物");
+            case NpcConfig.NEUTRAL -> info(tr("qiying.faction.no_default_enemies_does_not_initiate"));
             case NpcConfig.HOSTILE -> {
-                info("敌人：生存与冒险玩家、友好 NPC、村民和傀儡");
-                info("无法与生存及冒险玩家对话或交易");
+                info(tr("qiying.faction.enemies_include_survival_and_adventure_players"));
+                info(tr("qiying.faction.no_dialogue_or_trade_with_survival"));
             }
             default -> {
-                field("阵营编号",() -> c.faction,v -> c.faction=NpcConfig.key(v),48);
-                field("敌对阵营",() -> c.enemies,v -> c.enemies=v,512);
-                flag("敌对生存玩家",() -> c.hostilePlayers,v -> c.hostilePlayers=v);
-                info("编号用小写英文、数字、点、横线或下划线，留空无阵营");
-                info("敌人可填友好、中立、敌对或自定义编号，逗号分隔");
-                info("同编号共用设置，任一方列为敌人即互相敌对");
+                field(tr("qiying.faction.faction_id"),() -> c.faction,v -> c.faction=NpcConfig.key(v),48);
+                field(tr("qiying.faction.enemy_factions"),() -> c.enemies,v -> c.enemies=v,512);
+                flag(tr("qiying.faction.hostile_to_players"),() -> c.hostilePlayers,v -> c.hostilePlayers=v);
+                info(tr("qiying.faction.use_a_z_0_9_dots"));
+                info(tr("qiying.faction.enemy_help"));
+                info(tr("qiying.faction.same_id_shares_settings_hostility_on"));
                 return;
             }
         }
-        info(c.aggressive ? "已开启：主动寻找 24 格内视线可及的敌人" : "已关闭：只在受到敌人攻击时反击");
-        info("友好：村民、流浪商人、铁傀儡和雪傀儡");
-        info("中立：普通动物、末影人、僵尸猪灵等");
-        info("敌对：僵尸、骷髅、苦力怕等怪物");
+        info(c.aggressive ? tr("qiying.faction.on_targets_visible_enemies_within_24") : tr("qiying.faction.off_only_retaliates_when_attacked_by"));
+        info(tr("qiying.faction.friendly_villagers_wandering_traders_iron_and"));
+        info(tr("qiying.faction.neutral_animals_endermen_zombified_piglins_etc"));
+        info(tr("qiying.faction.hostile_zombies_skeletons_creepers_etc"));
     }
     private void spawn() {
-        flag("自然生成",() -> c.natural,v -> c.natural=v); field("群系或标签",() -> c.biomes,v -> c.biomes=v,1024);
-        num("生成权重",() -> c.weight,v -> c.weight=v); flag("限制光照",() -> c.light,v -> c.light=v); num("最低光照",() -> c.minLight,v -> c.minLight=v); num("最高光照",() -> c.maxLight,v -> c.maxLight=v);
-        flag("同档案跨维度唯一",() -> c.unique,v -> c.unique=v); info("多项用逗号分隔；群系标签以 # 开头");
+        flag(tr("qiying.spawn.natural_spawning"),() -> c.natural,v -> c.natural=v); field(tr("qiying.spawn.biome_or_tag"),() -> c.biomes,v -> c.biomes=v,1024);
+        num(tr("qiying.spawn.spawn_weight"),() -> c.weight,v -> c.weight=v); flag(tr("qiying.spawn.limit_light"),() -> c.light,v -> c.light=v); num(tr("qiying.spawn.min_light"),() -> c.minLight,v -> c.minLight=v); num(tr("qiying.spawn.max_light"),() -> c.maxLight,v -> c.maxLight=v);
+        flag(tr("qiying.spawn.one_across_worlds"),() -> c.unique,v -> c.unique=v); info(tr("qiying.spawn.biome_help"));
     }
     private String uniqueKey(String base,Predicate<String> used) { int i=1; while (used.test(base+i)) i++; return base+i; }
     private String filter = "";
@@ -1545,7 +1706,7 @@ final class NpcEditorScreen extends Screen {
             String id=row.id().toString();
             ids.add(id);
             npcNames.put(id,row.name());
-            pickerLocations.put(id,row.location());
+            pickerLocations.put(id,NpcLabels.distance(row.location()));
         }
         pickerValues=ids;
     }
@@ -1559,12 +1720,17 @@ final class NpcEditorScreen extends Screen {
                     list.add(value);
             }
             pickerValues=list;
-            if(list.size()==1) status="没有空闲选项，请先在交付 NPC 新建对话选项";
+            if(list.size()==1) status=tr("qiying.picker.no_free_choices_create_one_on");
         } else if((picker.equals("target") || picker.equals("killArea")) && goalEdit!=null) {
             if(kind.equals("structures") && targetType().equals("STRUCTURE")) {
                 var list=new ArrayList<>(values);
                 list.addFirst("#minecraft:village");pickerValues=list;
-            } else if(kind.equals("advancements") && targetType().equals("ADVANCEMENT")) pickerValues=values;
+            } else if(kind.equals("advancements") && targetType().equals("ADVANCEMENT")) {
+                pickerValues=values.stream().map(value->{
+                    var parts=value.split(" · ",2);
+                    return parts[0]+" · "+NpcLabels.advancement(parts[0],parts.length>1?parts[1]:parts[0]);
+                }).toList();
+            }
         }
     }
     private boolean audioPicker() {return picker.equals("nodeSound") || picker.equals("optionSound");}
@@ -1581,15 +1747,15 @@ final class NpcEditorScreen extends Screen {
             int index=offer.taskIds().indexOf(value.split(" · ",2)[0]);
             return (index<0?"□  ":"◆ "+(index+1)+"  ")+value;
         }
-        if(picker.equals("followUp") && value.isEmpty()) return "不自动接取后续任务";
-        if(picker.equals("category")) return value.isEmpty()?"未分类":value;
-        if(picker.equals("prerequisite") && value.isEmpty()) return "无前置章节 · 自由接取";
+        if(picker.equals("followUp") && value.isEmpty()) return tr("qiying.picker.no_automatic_follow_up");
+        if(picker.equals("category")) return NpcLabels.category(value);
+        if(picker.equals("prerequisite") && value.isEmpty()) return tr("qiying.picker.no_prerequisite_open");
         if(picker.equals("chapter") || picker.equals("chapterFilter") || picker.equals("prerequisite")) return chapterName(value);
-        if(picker.startsWith("intro") && value.isEmpty()) return "沿用原开场规则";
-        if(value.equals("@steve")) return "史蒂夫";
-        if(value.isBlank()) return picker.equals("held")?"不限主手物品":picker.equals("handover")?"不指定选项，使用该 NPC 的提交动作":picker.equals("idle")?"清空待机选择":picker.equals("next")?"结束对话":audioPicker()?"无音频":"无";
+        if(picker.startsWith("intro") && value.isEmpty()) return tr("qiying.dialogue.use_existing_opening");
+        if(value.equals("@steve")) return tr("qiying.ui.steve");
+        if(value.isBlank()) return picker.equals("held")?tr("qiying.picker.any_main_hand_item"):picker.equals("handover")?tr("qiying.picker.any_turn_in_action_on_this"):picker.equals("idle")?tr("qiying.picker.clear_idle_selection"):picker.equals("next")?tr("qiying.dialogue.end_dialogue"):audioPicker()?tr("qiying.picker.no_sound"):tr("qiying.motion.none");
         if(peoplePicker()) return pickerLocations.get(value)+"  "+npcNames.get(value)
-            +(profile.toString().equals(value)?"（当前）":"")+"  ·  "+NpcConfig.text(value,8);
+            +(profile.toString().equals(value)?tr("qiying.picker.current"):"")+"  ·  "+NpcConfig.text(value,8);
         if(picker.equals("handover")) return value.split(" · ",2)[1]+"  ·  "+NpcConfig.text(value,8);
         if(picker.equals("target") && goalEdit.type.equals("ADVANCEMENT") && value.contains(" · ")) {
             var parts=value.split(" · ",2);
@@ -1610,19 +1776,19 @@ final class NpcEditorScreen extends Screen {
             default -> LocalPack.label(value,display(value));
         };
 
-        return (value.startsWith(LocalPack.NS+":")?"[本地] ":"")+label+(label.equals(value)?"":"  ·  "+value);
+        return (value.startsWith(LocalPack.NS+":")?tr("qiying.picker.local")+" ":"")+label+(label.equals(value)?"":"  ·  "+value);
     }
     private void picker() {
         boolean sound=audioPicker();
         int right=listRight();
-        button(x+4,y+40,48,19,picker.equals("idle") || multiOffer()!=null?"完成":"返回",this::onClose);
-        var box=RpgUi.input(x+57,y+41,right-x-57-(sound?108:0),17,"搜索资源");
-        box.setMaxLength(220);box.setValue(filter);box.setHint(Component.literal(sound?"搜索音频，单击试听":"搜索名称或资源编号"));
+        button(x+4,y+40,48,19,picker.equals("idle") || multiOffer()!=null?tr("qiying.picker.done"):tr("qiying.ui.back"),this::onClose);
+        var box=RpgUi.input(x+57,y+41,right-x-57-(sound?108:0),17,tr("qiying.picker.search_assets"));
+        box.setMaxLength(220);box.setValue(filter);box.setHint(Component.literal(sound?tr("qiying.picker.search_sounds_click_to_preview"):tr("qiying.picker.search_by_name_or_id")));
         box.setResponder(s -> { filter=s; pickPage=0; }); addRenderableWidget(box);
         if(sound) {
-            button(right-105,y+40,49,19,"停止",this::stopAudio);
-            button(right-53,y+40,53,19,"选用",()->{
-                if(candidate.isBlank()) {status="先单击音频试听，选择无音频可清除";return;}
+            button(right-105,y+40,49,19,tr("qiying.picker.stop"),this::stopAudio);
+            button(right-53,y+40,53,19,tr("qiying.picker.use"),()->{
+                if(candidate.isBlank()) {status=tr("qiying.picker.click_to_preview_select_no_sound");return;}
                 setSound(candidate);
             });
         }
@@ -1636,7 +1802,9 @@ final class NpcEditorScreen extends Screen {
                 if(picker.equals("prerequisite")) list.addFirst(""); else list.add("");
                 yield list;
             }
-            case "geo" -> GeckoLibCache.getBakedModels().keySet().stream().map(Object::toString).sorted(localFirst).toList();
+            case "geo" -> GeckoLibCache.getBakedModels().keySet().stream()
+                .filter(id->!id.equals(NpcClient.PLAYER_WIDE) && !id.equals(NpcClient.PLAYER_SLIM))
+                .map(Object::toString).sorted(localFirst).toList();
             case "vanilla" -> {var list=new ArrayList<>(VisualAssets.entities());list.addFirst("@steve");yield list;}
             case "target","killArea" -> switch(targetType()) {
                 case "KILL" -> VisualAssets.entities();
@@ -1691,7 +1859,7 @@ final class NpcEditorScreen extends Screen {
                 g.drawString(font,font.plainSubstrByWidth(label,right-textX-5),textX,yy+4,selected?RpgUi.IVORY:hover?GOLD:RpgUi.TEXT,false);
                 if(hover && font.width(label)>right-textX-5) setTooltipForNextRenderPass(Component.literal(label));
             }
-            if(list.isEmpty()) RpgUi.center(g,picker.equals("bindQuest") && c.quests.isEmpty()?"请先在任务页新建任务":"没有匹配的条目",(x+right)/2,y+68,GOLD);
+            if(list.isEmpty()) RpgUi.center(g,picker.equals("bindQuest") && c.quests.isEmpty()?tr("qiying.picker.create_a_quest_on_the_quests"):tr("qiying.picker.no_matches"),(x+right)/2,y+68,GOLD);
         });
         button(x+1,height-26,22,20,"‹",() -> pickPage=Math.max(0,pickPage-1));
         button(x+26,height-26,22,20,"›",() -> pickPage=Math.min(Math.max(0,(matches(pickerValues).size()-1)/pickPer()),pickPage+1));
@@ -1733,7 +1901,7 @@ final class NpcEditorScreen extends Screen {
                     case "nodeSound","optionSound" -> {
                         if(value.isBlank()) {setSound("");return true;}
                         stopAudio();candidate=value;audition=NpcClient.sound(value);
-                        status=audition==null?"该音频不可用":"试听 · "+pickName(value);
+                        status=audition==null?tr("qiying.picker.sound_unavailable"):tr("qiying.picker.preview_sound")+" · "+pickName(value);
                         return true;
                     }
                     case "target" -> {
@@ -1787,7 +1955,7 @@ final class NpcEditorScreen extends Screen {
                             if(!ids.remove(id)) ids.add(id);
                             offer.bindTasks(ids);
                             change();
-                            status=ids.isEmpty()?"请至少选择一个任务":offer.conditionCount()>0?"原显示条件仍生效，请检查条件":"再点取消 · 追踪最后新接的一项";
+                            status=ids.isEmpty()?tr("qiying.picker.select_at_least_one_quest"):offer.conditionCount()>0?tr("qiying.picker.check_the_existing_display_conditions_they"):tr("qiying.picker.click_again_to_deselect_tracks_last");
                             return true;
                         }
                     }
@@ -1798,11 +1966,11 @@ final class NpcEditorScreen extends Screen {
                         var selectedClips=new ArrayList<>(NpcConfig.sequence(c.idle));
                         if(value.isEmpty()) selectedClips.clear();
                         else if(!selectedClips.remove(value)) {
-                            if(selectedClips.size()>=8) {status="最多选择 8 个待机动作";return true;}
+                            if(selectedClips.size()>=8) {status=tr("qiying.picker.select_up_to_8_idle_animations");return true;}
                             selectedClips.add(value);
                         }
                         c.idle=String.join(",",selectedClips);previewMotion="";change();
-                        status="已选 "+selectedClips.size()+" / 8 · 点击完成返回";return true;
+                        status=tr("qiying.dialogue.selected")+" "+selectedClips.size()+" "+tr("qiying.picker.8_click_done_to_return");return true;
                     }
                     case "walk" -> c.walk=value;
                     case "ride" -> c.ride=value;
@@ -1851,11 +2019,11 @@ final class NpcEditorScreen extends Screen {
     private boolean validIds(NpcConfig.Reward reward,String source) {
         for(int i=0;i<reward.size();i++) {
             if(!RewardItems.valid(minecraft.level.registryAccess(),reward.entry(i).item)) {
-                status="第 "+(i+1)+" 项奖励的 ID 或组件无效 · "+source;return false;
+                status=tr("qiying.validation.reward", (i+1), source);return false;
             }
         }
         if(!reward.advancement.isBlank() && NpcConfig.id(reward.advancement).isEmpty()) {
-            status="奖励进度编号无效 · "+source;return false;
+            status=tr("qiying.validation.invalid_advancement_reward_id")+" · "+source;return false;
         }
         return true;
     }
@@ -1867,64 +2035,71 @@ final class NpcEditorScreen extends Screen {
         try {return NpcConfig.JSON.toJson(new NpcNetwork.Draft(catalog,c,null,null));}
         finally {c.quests=tasks;}
     }
-    @Override public boolean keyPressed(int key,int scan,int mods) {return saving || super.keyPressed(key,scan,mods);}
+    @Override public boolean keyPressed(int key,int scan,int mods) {
+        if(saving) return true;
+        if(skinInput!=null && skinInput.isFocused() && (key==org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER || key==org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) {
+            fetchSkin();return true;
+        }
+        return super.keyPressed(key,scan,mods);
+    }
     @Override public boolean charTyped(char ch,int mods) {return saving || super.charTyped(ch,mods);}
     private void save() {
         if(saving) return;
+        if(skinRequest!=null) {status=tr("qiying.validation.wait_for_the_skin_or_press");return;}
         if(!RewardItems.validInventory(minecraft.level.registryAccess(),c)) {rejected("qiying.bad_inventory");return;}
         for(var stat:c.attributes) {
             var attr=net.minecraft.resources.ResourceLocation.tryParse(stat.id.trim());
-            if(attr==null || !net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.containsKey(attr)) {status="属性 ID 无效 · "+stat.id;return;}
+            if(attr==null || !net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.containsKey(attr)) {status=tr("qiying.validation.invalid_attribute_id")+" · "+stat.id;return;}
         }
         Set<String> ids=new HashSet<>();
         c.quests.forEach(q->ids.add(q.id));
         for(var n:c.dialogue) if(!n.validGates(ids) || n.options.stream().anyMatch(o->!o.validGates(ids))) {
-            status=n.id+" · 请为每个条件选择状态";return;
+            status=n.id+" · "+tr("qiying.validation.select_a_state_for_every_condition");return;
         }
         for(var n:c.dialogue) for(var o:n.options) {
             if(!o.validTasks(ids)) {
-                status=n.id+" · "+o.label+" 尚未绑定任务";return;
+                status=n.id+" · "+o.label+" "+tr("qiying.validation.no_quest_linked");return;
             }
         }
         for(var q:c.quests) {
             if(q.recipient.equals(profile.toString()) && !q.option.isEmpty() && QuestCatalog.option(c,q.option)==null) {
-                status=q.title+" · 指定交付选项已删除，请在衔接页重新选择";return;
+                status=q.title+" · "+tr("qiying.validation.turn_in_choice_removed_select_another");return;
             }
             Set<String> keys=new HashSet<>();
             for(var g:q.goals) {
-                if(!keys.add(g.key())) {status=q.title+" · 目标重复，请合并数量";return;}
+                if(!keys.add(g.key())) {status=q.title+" · "+tr("qiying.validation.duplicate_goal_combine_counts");return;}
                 if(g.deadline()) {
-                    if(g.timeValue<1) {status=q.title+" · 限时时长至少为 1";return;}
+                    if(g.timeValue<1) {status=q.title+" · "+tr("qiying.validation.time_limit_must_be_at_least");return;}
                     continue;
                 }
                 if(g.type.equals("KILL") && !g.killArea.equals("ANY") && !g.killPoint() && g.areaId.isBlank()) {
-                    status=q.title+" · 请填写击杀范围的群系或结构";return;
+                    status=q.title+" · "+tr("qiying.validation.enter_a_biome_or_structure_for");return;
                 }
-                if(g.waiting() && g.timeValue<1) {status=q.title+" · 等待时间或天数至少为 1";return;}
-                if(!g.waiting() && !g.type.equals("POSITION") && g.target.isBlank()) {status=q.title+" · 请先选择任务目标";return;}
+                if(g.waiting() && g.timeValue<1) {status=q.title+" · "+tr("qiying.validation.wait_duration_or_day_must_be");return;}
+                if(!g.waiting() && !g.type.equals("POSITION") && g.target.isBlank()) {status=q.title+" · "+tr("qiying.validation.select_a_goal_first");return;}
             }
         }
         for(var n:c.dialogue) for(var o:n.options) {
             if(!NpcActions.valid(o.commands)) {rejected("qiying.bad_command");return;}
             if(!validIds(o.reward,n.id+" · "+o.label)) return;
         }
-        var titles=new HashSet<String>(List.of("未分章","全部章节"));
+        var titles=new HashSet<>(QuestCatalog.RESERVED_CHAPTERS);
         for(var ch:chapters) {
             ch.clean();
-            if(ch.title.isBlank() || !titles.add(ch.title)) {status="章节名称不能为空或重复";return;}
+            if(ch.title.isBlank() || !titles.add(ch.title)) {status=tr("qiying.validation.enter_a_unique_chapter_name");return;}
         }
-        if(!QuestCatalog.validDependencies(c.quests,chapters)) {status="请检查章节、任务目标与自动衔接是否缺失或成环";return;}
+        if(!QuestCatalog.validDependencies(c.quests,chapters)) {status=tr("qiying.validation.check_for_missing_or_circular_chapters");return;}
         submittedCatalogue=catalogueJson();
         if(!submittedCatalogue.equals(originalCatalogue)) for(var q:c.quests) {
             if(!NpcActions.valid(q.commands)) {rejected("qiying.bad_command");return;}
             if(!validIds(q.reward,q.title)) return;
-            if(NpcNetwork.modifiedUtfLength(NpcConfig.JSON.toJson(q))>64000) {status="任务数据过大 · "+q.title;return;}
+            if(NpcNetwork.modifiedUtfLength(NpcConfig.JSON.toJson(q))>64000) {status=tr("qiying.validation.quest_data_too_large")+" · "+q.title;return;}
         }
         String json=draftJson();
-        if(json.length()>NpcNetwork.MAX_EDITOR) {status="全局任务目录过大";return;}
+        if(json.length()>NpcNetwork.MAX_EDITOR) {status=tr("qiying.validation.quest_list_too_large");return;}
         PacketDistributor.sendToServer(new NpcNetwork.ToServer("beginSave",entity,uuid,rev,""));
         NpcNetwork.chunks(json,19000,part->PacketDistributor.sendToServer(new NpcNetwork.ToServer("moreSave",entity,uuid,rev,part)));
-        PacketDistributor.sendToServer(new NpcNetwork.ToServer("save",entity,uuid,rev,"")); submitted=json; saving=true; status="等待服务器确认";
+        PacketDistributor.sendToServer(new NpcNetwork.ToServer("save",entity,uuid,rev,"")); submitted=json; saving=true; status=tr("qiying.validation.waiting_for_server");
     }
 
     @Override public void tick() { if (dummy!=null) dummy.tickCount++; }
@@ -1934,28 +2109,29 @@ final class NpcEditorScreen extends Screen {
         RpgUi.frame(g,x-2,y-3,w+4,height-y-1);
         RpgUi.art(g,"seal",x+3,y,14,14,16,16);
         g.drawString(font,title,x+20,y+3,GOLD,false);
-        String heading=picker.equals("hunt")?"选择狩猎对话入口":picker.equals("linkQuest")?"选择接取与提交所在段落":picker.equals("preset")?"角色图鉴":picker.isEmpty()?"◆  "+TABS[tab]:"资源选择  ·  "+(pickPage+1)+" / "+Math.max(1,(matches(pickerValues).size()+pickPer()-1)/pickPer());
+        String heading=picker.equals("hunt")?tr("qiying.picker.hunt"):picker.equals("linkQuest")?tr("qiying.picker.pick_node_for_acceptance_and_turn"):picker.equals("preset")?tr("qiying.preset.character_gallery"):picker.isEmpty()?"◆  "+TABS[tab]:tr("qiying.picker.assets")+"  ·  "+(pickPage+1)+" / "+Math.max(1,(matches(pickerValues).size()+pickPer()-1)/pickPer());
         heading=switch(picker) {
-            case "backpack" -> "从背包选择";
-            case "bindQuest" -> multiOffer()==null?"选择提交任务":"接取多选 · 已选 "+multiOffer().taskIds().size()+" 项  "+(pickPage+1)+"/"+Math.max(1,(matches(pickerValues).size()+pickPer()-1)/pickPer());
-            case "attack" -> "选择攻击动画";
-            case "category" -> "选择任务类别";
-            case "openingTask" -> "选择开场任务";
-            case "followUp" -> "完成后自动接取";
-            case "introNew","introActive","introDone" -> "选择开场段落";
-            case "chapter" -> "选择所属章节";
-            case "chapterFilter" -> "按章节筛选";
-            case "prerequisite" -> "选择前置章节";
+            case "backpack" -> tr("qiying.item.from_inventory");
+            case "bindQuest" -> multiOffer()==null?tr("qiying.picker.pick_turn_in_quest"):tr("qiying.picker.accept_multiple_selected")+" "+multiOffer().taskIds().size()+" "+tr("qiying.ai.entries")+"  "+(pickPage+1)+"/"+Math.max(1,(matches(pickerValues).size()+pickPer()-1)/pickPer());
+            case "attack" -> tr("qiying.ai.attack_animation");
+            case "category" -> tr("qiying.picker.pick_category");
+            case "openingTask" -> tr("qiying.picker.pick_opening_quest");
+            case "followUp" -> tr("qiying.picker.auto_accept_on_completion");
+            case "introNew","introActive","introDone" -> tr("qiying.picker.pick_opening_node");
+            case "chapter" -> tr("qiying.picker.assign_chapter");
+            case "chapterFilter" -> tr("qiying.picker.filter_by_chapter");
+            case "prerequisite" -> tr("qiying.picker.pick_prerequisite");
             default -> heading;
         };
-        g.drawString(font,heading,x+w-font.width(heading)-7,y+3,RpgUi.MINT,false);
+        int space=Math.max(1,w-font.width(title)-31);
+        RpgUi.fit(g,heading,x+w-Math.min(space,font.width(heading))-7,y+3,space,RpgUi.MINT);
         g.fill(x+3,height-30,x+w-3,height-29,RpgUi.EDGE);
         int from=x+(picker.isEmpty()?88:52), until=x+w-161;
         if(renameDraft!=null || confirm!=null || tab==3 || tab==4) from=x+(picker.isEmpty()?5:52);
         if(subpage() && picker.isEmpty()) from=x+(editingHands?6:88);
         if(renameDraft!=null || confirm!=null) until=x+w-8;
         if(until>from) {
-            g.drawString(font,font.plainSubstrByWidth(status,until-from),from,height-20,saving?GOLD:dirty?0xff91251d:RpgUi.MINT,false);
+            RpgUi.fit(g,status,from,height-20,until-from,saving?GOLD:dirty?0xff91251d:RpgUi.MINT);
             if(font.width(status)>until-from && mx>=from && mx<until && my>=height-27) setTooltipForNextRenderPass(Component.literal(status));
         }
     }

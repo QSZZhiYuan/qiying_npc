@@ -22,6 +22,7 @@ final class NpcWorld extends SavedData {
     private static final SavedData.Factory<NpcWorld> FACTORY = new SavedData.Factory<>(NpcWorld::new, NpcWorld::load);
     final CopyTool.Library copies=new CopyTool.Library();
     final GuideTool.Book guides=new GuideTool.Book();
+    final PonderTriggers ponders=new PonderTriggers();
     final QuestCatalog tasks=new QuestCatalog();
     final RouteActors actors=new RouteActors();
     private final NpcTargets targets=new NpcTargets();
@@ -37,7 +38,7 @@ final class NpcWorld extends SavedData {
     static NpcWorld of(MinecraftServer server) { return server.overworld().getDataStorage().computeIfAbsent(FACTORY, "qiying_npcs"); }
     static NpcWorld load(CompoundTag root, HolderLookup.Provider access) {
         var world = new NpcWorld();
-        world.tasks.load(root);world.guides.load(root);world.copies.load(root);
+        world.tasks.load(root);world.guides.load(root);world.copies.load(root);world.ponders.load(root);
         var profiles = root.getCompound("Profiles");
         for (String id : new TreeSet<>(profiles.getAllKeys())) {
             var t = profiles.getCompound(id); var c = NpcConfig.parse(t.getString("Config"));
@@ -60,7 +61,7 @@ final class NpcWorld extends SavedData {
         return world;
     }
     @Override public CompoundTag save(CompoundTag root, HolderLookup.Provider access) {
-        tasks.save(root);guides.save(root);copies.save(root);
+        tasks.save(root);guides.save(root);copies.save(root);ponders.save(root);
         var profileTag = new CompoundTag();
         profiles.forEach((id, e) -> {
             var t = new CompoundTag(); t.putString("Config", NpcConfig.JSON.toJson(e.config)); t.putInt("Rev", e.revision);
@@ -100,10 +101,10 @@ final class NpcWorld extends SavedData {
     }
     NpcTargets.Range range(ServerPlayer p,UUID id) {
         var c=lookup(id);
-        if(c==null || !selectable(id)) return NpcTargets.Range.unavailable("目标不可用");
+        if(c==null || !selectable(id)) return NpcTargets.Range.unavailable("qiying.distance.target_unavailable");
         var range=targets.range(p,id,actors,c);
         if(range!=null) return range;
-        return NpcTargets.Range.unavailable(c.natural?"等待生成":"等待重生");
+        return NpcTargets.Range.unavailable(c.natural?"qiying.distance.awaiting_spawn":"qiying.distance.awaiting_respawn");
     }
     List<NpcTargets.Row> targets(ServerPlayer p) {
         record Candidate(UUID id,String name,NpcTargets.Range range) {}

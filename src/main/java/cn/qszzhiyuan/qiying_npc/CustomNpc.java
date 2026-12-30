@@ -236,7 +236,13 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
             idleClips=NpcConfig.sequence(renderData.idle());idleIndex=idleStart=-1; }
         return renderData;
     }
-    public void preview(NpcConfig config) { preview = true; entityData.set(VISUAL, NpcConfig.JSON.toJson(config.visual())); equip(config); }
+    public void preview(NpcConfig config) {
+        preview=true;
+        // The editor renders every frame. Serialize the skin only when the appearance changes.
+        var view=config.visual();
+        if(!view.equals(visual())) entityData.set(VISUAL,NpcConfig.JSON.toJson(view));
+        equip(config);
+    }
     @Override public boolean shouldPlayAnimsWhileGamePaused() { return preview; }
     @Override public AnimatableInstanceCache getAnimatableInstanceCache() { return cache; }
     @Override public void registerControllers(AnimatableManager.ControllerRegistrar registrar) {

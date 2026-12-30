@@ -2,24 +2,24 @@ package cn.qszzhiyuan.qiying_npc;
 
 /** A preset fills the ordinary GeckoLib fields, so saves need no extra format. */
 enum NpcPreset {
-    MOON("月辉法师", "mage_moon"),
-    SUN("日耀法师", "mage_sun"),
-    VEIL("帷幕法师", "mage_veil"),
-    SWORD("金发女剑士", "swordswoman"),
-    OTTO("机械师 · 奥托", "mechanic_otto"),
+    MOON("qiying.preset.moon_mage", "mage_moon"),
+    SUN("qiying.preset.sun_mage", "mage_sun"),
+    VEIL("qiying.preset.veil_mage", "mage_veil"),
+    SWORD("qiying.preset.blond_swordswoman", "swordswoman"),
+    OTTO("qiying.preset.mechanic_otto", "mechanic_otto"),
     // Keep Marco's original resource paths for worlds saved before the role correction.
-    MARCO("机械师 · 马可", "chef_marco"),
-    DOCTOR("医生", "doctor"),
-    CHEF("厨师", "chef"),
-    ELDER("长耳精灵 · 长老", "grove_elder"),
-    HERBALIST("长耳精灵 · 药师", "grove_herbalist"),
-    RANGER("长耳精灵 · 游侠", "grove_ranger"),
-    WARDEN("长耳精灵 · 守卫", "grove_warden");
+    MARCO("qiying.preset.mechanic_marco", "chef_marco"),
+    DOCTOR("qiying.preset.doctor", "doctor"),
+    CHEF("qiying.preset.chef", "chef"),
+    ELDER("qiying.preset.wood_elf_elder", "grove_elder"),
+    HERBALIST("qiying.preset.wood_elf_herbalist", "grove_herbalist"),
+    RANGER("qiying.preset.wood_elf_ranger", "grove_ranger"),
+    WARDEN("qiying.preset.wood_elf_guard", "grove_warden");
 
-    final String name, geometry, texture, animation, portrait;
+    final String nameKey, geometry, texture, animation, portrait;
 
-    NpcPreset(String name, String file) {
-        this.name = name;
+    NpcPreset(String nameKey, String file) {
+        this.nameKey = nameKey;
         String prefix = QiyingNpc.MOD_ID + ":";
         portrait = "textures/gui/presets/" + file + ".png";
         geometry = prefix + "geo/presets/" + file + ".geo.json";

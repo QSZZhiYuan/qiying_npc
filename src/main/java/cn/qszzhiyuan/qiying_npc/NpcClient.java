@@ -12,41 +12,64 @@ import net.minecraft.world.entity.*;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import net.neoforged.bus.api.SubscribeEvent;
 import software.bernie.geckolib.cache.GeckoLibCache;
 import software.bernie.geckolib.model.GeoModel;
 import software.bernie.geckolib.renderer.GeoEntityRenderer;
-import software.bernie.geckolib.renderer.layer.ItemArmorGeoLayer;
 import software.bernie.geckolib.cache.object.GeoBone;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.List;
 import java.util.WeakHashMap;
+import org.lwjgl.glfw.GLFW;
 
 @EventBusSubscriber(modid = QiyingNpc.MOD_ID, value = Dist.CLIENT)
 public final class NpcClient {
     static final ResourceLocation STEVE_GEO = QiyingNpc.id("geo/steve.geo.json"), STEVE_ANIM = QiyingNpc.id("animations/steve.animation.json");
     static final ResourceLocation STEVE_TEX = ResourceLocation.withDefaultNamespace("textures/entity/player/wide/steve.png");
+    static final ResourceLocation PLAYER_WIDE=QiyingNpc.id("geo/player_wide.geo.json"), PLAYER_SLIM=QiyingNpc.id("geo/player_slim.geo.json");
     @SubscribeEvent public static void packs(net.neoforged.neoforge.event.AddPackFindersEvent e) { LocalPack.register(e); }
     @SubscribeEvent public static void register(EntityRenderersEvent.RegisterRenderers e) {
         e.registerEntityRenderer(QiyingNpc.NPC.get(), Renderer::new);
         e.registerEntityRenderer(QiyingNpc.SEAT.get(),net.minecraft.client.renderer.entity.NoopRenderer::new);
         NpcNetwork.client = NpcClient::open;
+        NpcNetwork.disguises = DisguiseClient::receive;
     }
-    static final net.minecraft.client.KeyMapping JOURNAL=new net.minecraft.client.KeyMapping("祈樱 · 任务日志",org.lwjgl.glfw.GLFW.GLFW_KEY_J,"key.categories.gameplay");
-    @SubscribeEvent public static void keys(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent e) { e.register(JOURNAL); }
+    // Minecraft persists the original mapping name in options.txt. Only localize its display name.
+    private static net.minecraft.client.KeyMapping binding(String savedName,String translation,int key) {
+        return new net.minecraft.client.KeyMapping(savedName,key,"key.categories.gameplay") {
+            @Override public net.minecraft.network.chat.Component getDisplayName() {
+                return net.minecraft.network.chat.Component.translatable(translation);
+            }
+        };
+    }
+    static final net.minecraft.client.KeyMapping JOURNAL=binding("祈樱 · 任务日志","key.qiying_npc.journal",GLFW.GLFW_KEY_J);
+    static final net.minecraft.client.KeyMapping PONDER_KEY=binding("祈樱 · 思索","key.qiying_npc.ponder",GLFW.GLFW_KEY_G);
+    @SubscribeEvent public static void keys(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent e) { e.register(JOURNAL); e.register(PONDER_KEY); }
+    @SubscribeEvent public static void ponderLayer(RegisterGuiLayersEvent e) {
+        e.registerBelow(VanillaGuiLayers.SELECTED_ITEM_NAME, QiyingNpc.id("ponder_prompt"),
+            (graphics, delta) -> PonderScreen.drawPrompt(graphics));
+    }
     @EventBusSubscriber(modid=QiyingNpc.MOD_ID,value=Dist.CLIENT)
     static final class Inputs {
-        @SubscribeEvent public static void hud(net.neoforged.neoforge.client.event.RenderGuiEvent.Post e) {QuestHud.draw(e.getGuiGraphics());}
-        @SubscribeEvent public static void input(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered e) {
+        @SubscribeEvent public static void hud(net.neoforged.neoforge.client.event.RenderGuiEvent.Post e) {
+            QuestHud.draw(e.getGuiGraphics());
+        }
+        @SubscribeEvent(priority=net.neoforged.bus.api.EventPriority.HIGHEST)
+        public static void input(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered e) {
             QuestBlockClient.input(e);
         }
         @SubscribeEvent public static void logout(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
+            NpcEditorScreen.cancelPick();PonderScreen.clear();NpcSkins.clear();
             GuideScreen.clear();QuestHud.clear();QuestBlockClient.clear();editorParts.setLength(0);journalParts.setLength(0);directory.clear();
         }
         @SubscribeEvent public static void tick(net.neoforged.neoforge.client.event.ClientTickEvent.Post e) {
             var mc=Minecraft.getInstance();
             GuideScreen.tick(mc);QuestHud.tick(mc);QuestBlockClient.tick(mc);
+            PonderScreen.tick(mc);
+            while(PONDER_KEY.consumeClick()) PonderScreen.openWithKey(mc);
             while(JOURNAL.consumeClick()) if(mc.screen==null && mc.player!=null) QuestScreen.request(false,0);
         }
     }
@@ -79,6 +102,8 @@ public final class NpcClient {
     private static void open(NpcNetwork.ToClient packet) {
         var mc = Minecraft.getInstance();
         switch (packet.kind()) {
+            case "ponderPart","ponderPanel","ponderKnownPart","ponderKnown","ponderPrompt","ponderDrop" ->
+                PonderScreen.receive(packet.kind(),packet.data());
             case "markPart","marks" -> QuestBlockClient.receive(packet.data());
             case "attack" -> {
                 if(mc.level!=null && mc.level.getEntity(packet.entity()) instanceof CustomNpc npc && npc.visibleHere()) {
@@ -100,6 +125,7 @@ public final class NpcClient {
             case "dirClose" -> {if(mc.screen instanceof NpcDirectoryScreen) mc.setScreen(null);}
             case "dirError" -> {if(mc.screen instanceof NpcDirectoryScreen s) s.error(packet.data());}
             case "copyPanel" -> mc.setScreen(new CopyScreen(NpcConfig.JSON.fromJson(packet.data(),CopyTool.Panel.class)));
+            case "disguise" -> mc.setScreen(new DisguiseScreen(NpcConfig.JSON.fromJson(packet.data(),DisguiseTool.Panel.class)));
             case "guidePanel","guidePart","trail","trailDraft" -> GuideScreen.receive(packet.kind(),packet.data());
             case "questReset" -> {
                 QuestHud.clearNotices();
@@ -197,10 +223,14 @@ public final class NpcClient {
         Renderer(EntityRendererProvider.Context ctx) {
             super(ctx,new GeoModel<CustomNpc>() {
                 @Override public ResourceLocation getModelResource(CustomNpc n) {
-                    var v = n.visual(); return v.appearance().equals("geo") && hasGeo(v) ? resolved(v.geometry(),"geo/",".geo.json") : STEVE_GEO;
+                    var v=n.visual();
+                    if(v.skin()!=null) return v.skin().slim()?PLAYER_SLIM:PLAYER_WIDE;
+                    return v.appearance().equals("geo") && hasGeo(v) ? resolved(v.geometry(),"geo/",".geo.json") : STEVE_GEO;
                 }
                 @Override public ResourceLocation getTextureResource(CustomNpc n) {
-                    var v = n.visual(); if (!v.appearance().equals("geo") || !hasGeo(v)) return STEVE_TEX;
+                    var v = n.visual();
+                    if(v.skin()!=null) return NpcSkins.texture(v.skin());
+                    if (!v.appearance().equals("geo") || !hasGeo(v)) return STEVE_TEX;
                     var loc = resolved(v.texture(),"textures/",".png");
                     if (loc == null) {
                         var g = getModelResource(n); var path = g.getPath();
@@ -216,15 +246,22 @@ public final class NpcClient {
                 return clips != null && clips.animations().containsKey(motion);
             };
             addRenderLayer(new NpcHands(this,ctx.getItemInHandRenderer()));
-            addRenderLayer(new ItemArmorGeoLayer<CustomNpc>(this) {
-                @Override protected EquipmentSlot getEquipmentSlotForBone(GeoBone b, ItemStack s, CustomNpc n) {
-                    return switch (b.getName()) { case "head" -> EquipmentSlot.HEAD; case "body", "left_arm", "right_arm" -> EquipmentSlot.CHEST; case "left_leg", "right_leg" -> EquipmentSlot.LEGS; case "left_boot", "right_boot" -> EquipmentSlot.FEET; default -> null; };
-                }
-                @Override protected ItemStack getArmorItemForBone(GeoBone b, CustomNpc n) { var s = getEquipmentSlotForBone(b,ItemStack.EMPTY,n); return s == null ? null : n.getItemBySlot(s); }
-                @Override protected net.minecraft.client.model.geom.ModelPart getModelPartForBone(GeoBone b, EquipmentSlot s, ItemStack i, CustomNpc n, net.minecraft.client.model.HumanoidModel<?> m) {
-                    return switch (b.getName()) { case "head" -> m.head; case "body" -> m.body; case "left_arm" -> m.leftArm; case "right_arm" -> m.rightArm; case "left_leg", "left_boot" -> m.leftLeg; case "right_leg", "right_boot" -> m.rightLeg; default -> null; };
-                }
-            });
+            addRenderLayer(new NpcArmor(this,ctx));
+        }
+        @Override public void renderCubesOfBone(PoseStack pose,GeoBone bone,VertexConsumer vertices,int light,int overlay,int color) {
+            if(!NpcArmor.coversOuterSkin(getAnimatable(),bone)) {
+                super.renderCubesOfBone(pose,bone,vertices,light,overlay,color);
+                return;
+            }
+            // The player rigs store the base skin first and the clothing layer second.
+            // Skip the latter without mutating the shared skeleton or hiding hand children.
+            if(bone.isHidden()) return;
+            pose.pushPose();
+            try {
+                renderCube(pose,bone.getCubes().getFirst(),vertices,light,overlay,color);
+            } finally {
+                pose.popPose();
+            }
         }
         @Override public void renderRecursively(PoseStack pose,CustomNpc npc,GeoBone bone,RenderType type,
                 MultiBufferSource buffers,VertexConsumer vertices,boolean reRender,float tick,int light,int overlay,int color) {
@@ -232,7 +269,7 @@ public final class NpcClient {
             float pitch=bone.getRotX();
             boolean holding=NpcHands.steveArm(npc,bone);
             // The baked skeleton is shared by all NPCs. Keep this pose local to the arm subtree.
-            if(holding) bone.setRotX(pitch*.5f+(float)Math.PI/10);
+            if(holding) bone.setRotX(NpcHands.heldPitch(pitch));
             try {
                 super.renderRecursively(pose,npc,bone,type,buffers,vertices,reRender,tick,light,overlay,color);
             } finally {

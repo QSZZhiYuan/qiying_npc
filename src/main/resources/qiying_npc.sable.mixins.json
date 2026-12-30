@@ -1,0 +1,16 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "cn.qszzhiyuan.qiying_npc.mixin.sable",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "AssemblyMixin",
+    "PlotMixin",
+    "PlotSyncMixin",
+    "CollisionViewMixin"
+  ],
+  "client": [
+    "ClientPlotMixin",
+    "SingleBlockMixin"
+  ]
+}

@@ -25,7 +25,7 @@ final class LocalPack extends AbstractPackResources {
     static String label(String id,String fallback) {return labels.getOrDefault(id,fallback);}
     static void register(AddPackFindersEvent event) {
         if(event.getPackType()!=PackType.CLIENT_RESOURCES) return;
-        var title=Component.literal("祈樱 · 本地素材");
+        var title=Component.translatable("qiying.pack.qiying_local_assets");
         var info=new PackLocationInfo(NS,title,PackSource.BUILT_IN,Optional.empty());
         event.addRepositorySource(out->out.accept(new Pack(info,new Pack.ResourcesSupplier() {
             public PackResources openPrimary(PackLocationInfo i) { return new LocalPack(i,FMLPaths.CONFIGDIR.get().resolve("qiying_npc")); }

@@ -1,5 +1,7 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
 import net.minecraft.client.gui.GuiGraphics;
 
 import net.minecraft.client.gui.screens.Screen;
@@ -40,7 +42,7 @@ final class NpcDialogueScreen extends Screen {
         for(int i=0;i<n;i++) {
             int index=page*per+i;
             boolean leave=index==scene.options().size();
-            String text=leave?"离开":scene.options().get(index);
+            String text=leave?tr("qiying.ui.leave"):scene.options().get(index);
             addRenderableWidget(RpgUi.button(optionX,y+24*i,ww,20,text,()->{ if(leave) onClose(); else choose(index); })).active=!sent;
         }
     }
@@ -77,7 +79,7 @@ final class NpcDialogueScreen extends Screen {
             RpgUi.art(g,"filigree_r",mid+gap,top+6,size,16,48,16);
         }
         RpgUi.art(g,"seal",x+7,top+5,16,16,16,16);
-        if(mx>=x+6 && mx<=x+24 && my>=top+4 && my<top+22) setTooltipForNextRenderPass(Component.literal(scene.favor()));
+        if(mx>=x+6 && mx<=x+24 && my>=top+4 && my<top+22) setTooltipForNextRenderPass(Component.translatable("qiying.reputation",scene.personalFavor(),scene.factionFavor()));
         int divider=top+10;
         for(var name:names) {
             g.drawString(font,name,mid-font.width(name)/2,divider,RpgUi.GOLD,false);

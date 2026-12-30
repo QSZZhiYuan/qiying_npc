@@ -1,5 +1,7 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
@@ -15,7 +17,7 @@ final class CopyScreen extends ToolScreen {
     private CopyTool.Card selected;
     private String titleText;
     CopyScreen(CopyTool.Panel panel) {
-        super("祈樱 · NPC 复制工具");this.panel=panel;
+        super(tr("qiying.copy.qiying_npc_copy_tool"));this.panel=panel;
         if(panel.source()!=null) titleText=panel.source().title();
         else {loadLocal();server=local.isEmpty() && !panel.cards().isEmpty();}
     }
@@ -39,34 +41,34 @@ final class CopyScreen extends ToolScreen {
                 if(!file.equals(path(id))) continue;
                 var t=NpcConfig.JSON.fromJson(read(id),CopyTool.Template.class);
                 if(t!=null && t.config()!=null && t.origin()!=null && t.title()!=null) local.add(new CopyTool.Card(id,t.title(),NpcText.plain(t.config().name)));
-            } catch(IOException | RuntimeException | StackOverflowError bad) {status="已跳过无效模板";}
+            } catch(IOException | RuntimeException | StackOverflowError bad) {status=tr("qiying.copy.skipped_invalid_template");}
             local.sort(Comparator.comparing(CopyTool.Card::title));
-        } catch(IOException ex) {status="无法读取本地模板目录";}
+        } catch(IOException ex) {status=tr("qiying.copy.cannot_read_local_template_folder");}
     }
     private void store(boolean remote) {
         String name=titleText.strip();
-        if(name.isEmpty()) {status="请填写模板名称";return;}
+        if(name.isEmpty()) {status=tr("qiying.copy.enter_a_template_name");return;}
         if(remote) {send("copySave",name);onClose();return;}
         var source=panel.source();
         try {
             Files.createDirectories(dir);
             var data=new CopyTool.Template(name,source.origin(),source.config());
             Files.writeString(path(UUID.randomUUID()),NpcConfig.JSON.toJson(data),StandardOpenOption.CREATE_NEW);
-            minecraft.player.displayClientMessage(Component.literal("已保存到本地 · "+name),true);
+            minecraft.player.displayClientMessage(Component.literal(tr("qiying.copy.saved_locally")+" · "+name),true);
             onClose();
-        } catch(IOException ex) {status="本地保存失败，请检查配置目录";}
+        } catch(IOException ex) {status=tr("qiying.copy.local_save_failed_check_the_config");}
     }
     private void tab(boolean remote) {server=remote;selected=null;search="";status="";page=0;layout();}
     private void place(boolean cage) {
         if(!server) try {
             NpcNetwork.chunks(read(selected.id()),19000,part->send("copyPart",part));
-        } catch(IOException ex) {status="模板已移动或无法读取";return;}
+        } catch(IOException ex) {status=tr("qiying.copy.template_moved_or_unreadable");return;}
         send(cage?"copyCage":"copyPlace",server?selected.id().toString():"");minecraft.setScreen(null);
     }
     private void remove() {
         if(server) {send("copyDelete",selected.id().toString());return;}
         try {Files.deleteIfExists(path(selected.id()));local.remove(selected);selected=null;layout();}
-        catch(IOException ex) {status="删除失败";layout();}
+        catch(IOException ex) {status=tr("qiying.copy.delete_failed");layout();}
     }
     @Override public void onClose() {
         if(selected!=null && !confirming()) {selected=null;layout();return;}
@@ -74,28 +76,28 @@ final class CopyScreen extends ToolScreen {
     }
     @Override void content() {
         int l=x+12,b=w-24,half=(b-4)/2,top=y+35;
-        button(x+w-59,y+5,50,"返回",this::onClose);
+        button(x+w-59,y+5,50,tr("qiying.ui.back"),this::onClose);
         if(panel.source()!=null) {
-            text(top,"保存模板 · "+NpcText.plain(panel.source().config().name));
-            var name=RpgUi.input(l,top+23,b,19,"模板名称");name.setMaxLength(48);name.setValue(titleText);name.setResponder(v->titleText=v);
-            name.setHint(Component.literal("模板名称"));addRenderableWidget(name);
-            button(l,top+52,half,"保存到本地",()->store(false));
-            button(l+half+4,top+52,half,"保存到服务端",()->store(true));
-            text(top+79,"本地模板可跨存档使用，服务端模板供本世界的 OP 使用。");
-            text(top+100,"模板保留任务引用，不复制全局任务或玩家进度。");
+            text(top,tr("qiying.copy.save_template")+" · "+NpcText.plain(panel.source().config().name));
+            var name=RpgUi.input(l,top+23,b,19,tr("qiying.copy.template_name"));name.setMaxLength(48);name.setValue(titleText);name.setResponder(v->titleText=v);
+            name.setHint(Component.literal(tr("qiying.copy.template_name")));addRenderableWidget(name);
+            button(l,top+52,half,tr("qiying.copy.save_locally"),()->store(false));
+            button(l+half+4,top+52,half,tr("qiying.copy.save_on_server"),()->store(true));
+            text(top+79,tr("qiying.copy.local_templates_work_across_worlds_server"));
+            text(top+100,tr("qiying.copy.templates_keep_quest_links_quests_and"));
         } else if(selected==null) {
-            button(l,top,half,(server?"":"◆ ")+"本地模板 · "+local.size(),()->tab(false));
-            button(l+half+4,top,half,(server?"◆ ":"")+"服务端模板 · "+panel.cards().size(),()->tab(true));
+            button(l,top,half,(server?"":"◆ ")+tr("qiying.copy.local_templates")+" · "+local.size(),()->tab(false));
+            button(l+half+4,top,half,(server?"◆ ":"")+tr("qiying.copy.server_templates")+" · "+panel.cards().size(),()->tab(true));
             list(top+23,y+h-37,server?panel.cards():local,c->c.title()+"   /   "+c.name()+"   ·   "+c.id().toString().substring(0,6),c->{selected=c;layout();});
-            if(status.isEmpty()) status="右键 NPC 保存模板，点击列表中的模板选择操作。";
+            if(status.isEmpty()) status=tr("qiying.copy.right_click_an_npc_to_save");
         } else {
             status="";
-            text(top,(server?"服务端":"本地")+" · "+selected.title());
-            text(top+22,"角色 · "+selected.name());
-            button(l,top+48,b,panel.atFeet()?"在我的当前位置放置":"在选定方块旁放置",()->place(false));
-            if(panel.atFeet()) button(l,top+71,b,"获得此 NPC 的刷怪笼",()->place(true));
-            button(l,y+h-58,half,"‹ 返回模板列表",this::onClose);
-            button(l+half+4,y+h-58,half,"删除模板",()->ask("删除"+(server?"服务端":"本地")+"模板「"+selected.title()+"」？",this::remove));
+            text(top,(server?tr("qiying.copy.server"):tr("qiying.copy.local"))+" · "+selected.title());
+            text(top+22,tr("qiying.copy.character")+" · "+selected.name());
+            button(l,top+48,b,panel.atFeet()?tr("qiying.copy.place_at_my_position"):tr("qiying.copy.place_beside_selected_block"),()->place(false));
+            if(panel.atFeet()) button(l,top+71,b,tr("qiying.copy.get_this_npc_s_spawner"),()->place(true));
+            button(l,y+h-58,half,"‹ "+tr("qiying.copy.back_to_templates"),this::onClose);
+            button(l+half+4,y+h-58,half,tr("qiying.copy.delete_template"),()->ask(tr("qiying.copy.delete_confirm", (server?tr("qiying.copy.server"):tr("qiying.copy.local")), selected.title()),this::remove));
         }
     }
 }

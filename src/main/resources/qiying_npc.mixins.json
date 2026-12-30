@@ -3,6 +3,16 @@
   "minVersion": "0.8",
   "package": "cn.qszzhiyuan.qiying_npc.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["ItemInHandLayerMixin"],
+  "mixins": ["DisguiseCleanupMixin", "DisguiseCollisionMixin"],
+  "client": [
+    "ItemInHandLayerMixin",
+    "DisguiseRenderChunkMixin",
+    "DisguiseBlockEntityMixin",
+    "DisguiseSoundMixin",
+    "SoundproofChunkMixin",
+    "DisguiseEffectsMixin",
+    "DisguiseBreakingMixin",
+    "DisguiseParticlesMixin"
+  ],
   "injectors": { "defaultRequire": 1 }
 }

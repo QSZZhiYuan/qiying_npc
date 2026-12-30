@@ -38,6 +38,10 @@ public final class NpcHands extends GeoRenderLayer<CustomNpc> {
         };
     }
 
+    static float heldPitch(float pitch) {
+        return pitch*.5f+(float)Math.PI/10;
+    }
+
     static boolean steveArm(CustomNpc npc,GeoBone bone) {
         boolean equipped=switch(bone.getName()) {
             case "right_arm" -> !npc.getMainHandItem().isEmpty();

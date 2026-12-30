@@ -15,13 +15,15 @@ import java.util.*;
 import java.util.function.Consumer;
 
 public final class NpcNetwork {
+    // Clientbound panel kinds include multipart responses such as "ponderKnownPart".
+    private static final int MAX_PANEL_KIND=32;
     // Journal pages include objective labels for up to six separate profiles.
     private static final int MAX_PANEL=192_000;
     public record ToClient(String kind, int entity, String data) implements CustomPacketPayload {
-        static final Type<ToClient> TYPE = new Type<>(QiyingNpc.id("panel"));
+        static final Type<ToClient> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(QiyingNpc.MOD_ID,"panel"));
         static final StreamCodec<RegistryFriendlyByteBuf, ToClient> CODEC = StreamCodec.of(
-            (b,v) -> { b.writeUtf(v.kind,12); b.writeVarInt(v.entity); b.writeUtf(v.data,MAX_PANEL); },
-            b -> new ToClient(b.readUtf(12),b.readVarInt(),b.readUtf(MAX_PANEL)));
+            (b,v) -> { b.writeUtf(v.kind,MAX_PANEL_KIND); b.writeVarInt(v.entity); b.writeUtf(v.data,MAX_PANEL); },
+            b -> new ToClient(b.readUtf(MAX_PANEL_KIND),b.readVarInt(),b.readUtf(MAX_PANEL)));
         @Override public Type<ToClient> type() { return TYPE; }
     }
     public record ToServer(String kind, int entity, UUID uuid, int number, String data) implements CustomPacketPayload {
@@ -59,9 +61,9 @@ public final class NpcNetwork {
             i=end;
         }
     }
-    public record Scene(UUID uuid, String name, String title, String text, int token, List<String> options, boolean leave, String favor, String sound, boolean facePlayer) {}
+    public record Scene(UUID uuid, String name, String title, String text, int token, List<String> options, boolean leave, int personalFavor, int factionFavor, String sound, boolean facePlayer) {}
     record JournalEntry(UUID profile, int revision, String npc, NpcConfig.Quest quest, QuestLogic.Snapshot progress, Map<String,String> names) {}
-    record Journal(boolean done, int page, int pages, List<JournalEntry> entries, String status, String filter, List<QuestCatalog.ChapterRow> chapters,String tracked) {}
+    record Journal(boolean done, int page, int pages, List<JournalEntry> entries, String status, String statusTitle, String filter, List<QuestCatalog.ChapterRow> chapters,String tracked) {}
     static final UUID EMPTY = new UUID(0,0);
     private static final int PAGE_SIZE = 6;
     // Command lists are only needed in the editor, never in a player journal.
@@ -75,8 +77,11 @@ public final class NpcNetwork {
     private record Session(UUID npc, int revision, int catalog, String node, int token, long expires, List<Integer> choices) {}
     private static final Map<ServerPlayer, Session> sessions = new WeakHashMap<>();
     public static Consumer<ToClient> client = ignored -> {};
+    static Consumer<BlockDisguises.Update> disguises = ignored -> {};
     static void register(RegisterPayloadHandlersEvent e) {
-        var r = e.registrar("11");
+        var r = e.registrar("16");
+        r.playToClient(BlockDisguises.Update.TYPE, BlockDisguises.Update.CODEC,
+            (msg, ctx) -> disguises.accept(msg));
         r.playToClient(ToClient.TYPE, ToClient.CODEC, (msg, ctx) -> client.accept(msg));
         r.playToServer(ToServer.TYPE, ToServer.CODEC, (msg, ctx) -> { if (ctx.player() instanceof ServerPlayer p) receive(p,msg); });
     }
@@ -192,15 +197,30 @@ public final class NpcNetwork {
         return null;
     }
     private static void receive(ServerPlayer p, ToServer msg) {
+        if(msg.kind.equals("ponderAck")) {PonderPlayback.receipt(p,msg);return;}
+        if(msg.kind.equals("ponderKnown")) {PonderPlayback.known(p);return;}
         if (!p.isAlive()) return;
         if(msg.kind.startsWith("copy")) {CopyTool.receive(p,msg);return;}
         if(msg.kind.equals("guide")) {GuideTool.receive(p,msg);return;}
+        if(msg.kind.equals("ponder")) {PonderTool.receive(p,msg);return;}
+        if(msg.kind.equals("mobile")) {
+            if(!QiyingNpc.requireOperator(p) || !BlockRef.create()) return;
+            var hit=BlockRef.pick(p);
+            if(hit==null || !msg.uuid.equals(hit.ref().entity()) || !Long.toString(hit.ref().pos()).equals(msg.data)) {
+                p.displayClientMessage(Component.translatable("qiying.status.block_moved_aim_again"),true);return;
+            }
+            var held=msg.number()==0?p.getMainHandItem():p.getOffhandItem();
+            if(held.is(QiyingNpc.PONDER.get())) PonderTool.open(p,hit);
+            else if(held.is(QiyingNpc.GUIDE.get())) GuideTool.mobile(p,hit);
+            return;
+        }
+        if(msg.kind.equals("disguise")) {DisguiseTool.receive(p,msg);return;}
         if (msg.kind.equals("input")) {QuestBlocks.input(p,msg);return;}
         switch(msg.kind) {
             case "journal","journalTick","track","abandon","claim","option" -> QuestEvents.checkDeadlines(p);
         }
         if (msg.kind.equals("journal") || msg.kind.equals("journalTick")) {
-            journal(p,msg.number==2,msg.entity,msg.data,"",msg.kind);return;
+            journal(p,msg.number==2,msg.entity,msg.data,"","",msg.kind);return;
         }
         if (msg.kind.equals("claim") || msg.kind.equals("abandon") || msg.kind.equals("track")) { journalAction(p,msg); return; }
         if(msg.kind.equals("route") || msg.kind.equals("routeClose")) {
@@ -382,7 +402,7 @@ public final class NpcNetwork {
         String playerName=p.getGameProfile().getName();
         send(p,"scene",npc,new Scene(npc.getUUID(),npc.config.name,npc.config.title,NpcText.dialogue(n.text,playerName),token,
             choices.stream().map(i->NpcText.dialogue(n.options.get(i).label,playerName)).toList(),choices.isEmpty() || n.leave,
-            Component.translatable("qiying.reputation",logic.personalFavor(),logic.factionFavor()).getString(),n.sound,npc.config.facePlayer));
+            logic.personalFavor(),logic.factionFavor(),n.sound,npc.config.facePlayer));
     }
     static void play(CustomNpc npc,String motions) {
         if(motions.isBlank() || npc.isRouteSource()) return;
@@ -423,9 +443,10 @@ public final class NpcNetwork {
     private static void targetName(NpcWorld world,UUID id,Map<String,String> names) {
         var c=world.lookup(id);
         String name=c==null?"NPC":NpcText.plain(c.name);
-        names.put(id.toString(),world.selectable(id)?name:name+"（未找到）");
+        names.put(id.toString(),name);
+        if(!world.selectable(id)) names.put("missing:"+id,"1");
     }
-    private static void journal(ServerPlayer p,boolean done,int requested,String requestedFilter,String message,String kind) {
+    private static void journal(ServerPlayer p,boolean done,int requested,String requestedFilter,String message,String statusTitle,String kind) {
         var states=bucket(p,"QiyingQuest"); var world=NpcWorld.of(p.server);
         String filter=world.tasks.filter(requestedFilter);
         List<JournalEntry> all=new ArrayList<>();
@@ -448,7 +469,7 @@ public final class NpcNetwork {
             var snapshot=QuestEvents.book(p,entry.profile,world.lookup(entry.profile)).inspect(q);
             entries.add(new JournalEntry(entry.profile,entry.revision,entry.npc,q,snapshot,names));
         }
-        var json=JOURNAL_JSON.toJson(new Journal(done,page,pages,entries,message,filter,world.tasks.summary(states),QuestTracker.tracked(p)));
+        var json=JOURNAL_JSON.toJson(new Journal(done,page,pages,entries,message,statusTitle,filter,world.tasks.summary(states),QuestTracker.tracked(p)));
         if(json.length()>MAX_PANEL) {
             chunks(json,MAX_PANEL,part->PacketDistributor.sendToPlayer(p,new ToClient("journalPart",0,part)));
             json="";
@@ -463,27 +484,27 @@ public final class NpcNetwork {
         var q=c==null?null:world.tasks.get(parts[0]);
         String message;
         if(q==null || world.tasks.revision!=msg.number || !msg.uuid.equals(QuestCatalog.issuer(bucket(p,"QiyingIssuers"),q))
-            || !QuestLogic.active(bucket(p,"QiyingQuest").getInt(q.progressKey))) message="任务已变更，请重新确认";
+            || !QuestLogic.active(bucket(p,"QiyingQuest").getInt(q.progressKey))) message="qiying.status.quest_changed_please_confirm_again";
         else if(msg.kind.equals("track")) {
             boolean track=!q.progressKey.equals(QuestTracker.tracked(p));
             QuestTracker.track(p,track?q:null);
-            message=track?"已追踪 · "+q.title:"已取消追踪";
+            message=track?"qiying.status.tracking_quest":"qiying.status.tracking_stopped";
         }
         else if(msg.kind.equals("abandon")) {
-            if(p.isSpectator()) message="旁观模式下无法放弃任务";
+            if(p.isSpectator()) message="qiying.status.spectators_cannot_abandon_quests";
             else if(QuestEvents.book(p,msg.uuid,c).abandon(q)) {
                 QuestBlocks.sync(p);
                 QuestTracker.sync(p);
-                message="已放弃 · "+q.title;
-            } else message="任务已变更，请重新确认";
+                message="qiying.status.abandoned_quest";
+            } else message="qiying.status.quest_changed_please_confirm_again";
         }
-        else if(q.npcOnly || !q.recipient.isEmpty()) message="请通过指定 NPC 交付";
-        else if(!QuestEvents.submit(p,QuestEvents.book(p,msg.uuid,c),q)) message="尚有目标未完成";
+        else if(q.npcOnly || !q.recipient.isEmpty()) message="qiying.status.turn_in_to_the_designated_npc";
+        else if(!QuestEvents.submit(p,QuestEvents.book(p,msg.uuid,c),q)) message="qiying.status.some_goals_remain_incomplete";
         else {
-            finishQuest(p,msg.uuid,c,q); message="已领取 · "+q.title;
+            finishQuest(p,msg.uuid,c,q); message="qiying.status.claimed_quest";
             p.displayClientMessage(Component.translatable("qiying.completed",q.title),false);
         }
-        if(!p.hasDisconnected()) journal(p,false,msg.entity,filter,message,"journal");
+        if(!p.hasDisconnected()) journal(p,false,msg.entity,filter,message,q==null?"":q.title,"journal");
     }
     private static void finishQuest(ServerPlayer p,UUID profile,NpcConfig config,NpcConfig.Quest q) {
         reward(p,profile,config,q.reward);

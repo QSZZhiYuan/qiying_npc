@@ -3,6 +3,15 @@ loaderVersion="${loader_version_range}"
 license="${mod_license}"
 [[mixins]]
 config="qiying_npc.mixins.json"
+[[mixins]]
+config="qiying_npc.sodium.mixins.json"
+requiredMods=["sodium"]
+[[mixins]]
+config="qiying_npc.create.mixins.json"
+requiredMods=["create"]
+[[mixins]]
+config="qiying_npc.sable.mixins.json"
+requiredMods=["sable"]
 [[mods]]
 modId="${mod_id}"
 version="${mod_version}"

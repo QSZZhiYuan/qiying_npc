@@ -25,7 +25,7 @@ final class QuestEvents {
         }).global(NpcWorld.of(p.server).tasks,NpcNetwork.bucket(p,"QiyingIssuers"),target->{
             var a=p.server.getAdvancements().get(ResourceLocation.parse(target));
             return a!=null && p.getAdvancements().getOrStartProgress(a).isDone();
-        });
+        }).pastAttempts(NpcNetwork.bucket(p,QuestLogic.PAST_ATTEMPTS));
     }
     private static final Map<ServerPlayer,UUID> sessions=new WeakHashMap<>();
     private static QuestTimers.Now now(ServerPlayer p) {

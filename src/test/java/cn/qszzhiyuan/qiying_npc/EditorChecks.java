@@ -5,7 +5,10 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.List;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.Vec3;
 import javax.imageio.ImageIO;
 import software.bernie.geckolib.loading.json.raw.Model;
 import software.bernie.geckolib.loading.json.typeadapter.KeyFramesAdapter;
@@ -37,7 +40,7 @@ public class EditorChecks {
             var gson=KeyFramesAdapter.GEO_GSON;
             var model=gson.fromJson(geo,Model.class);
             var baked=new BakedModelFactory.Builtin().constructGeoModel(GeometryTree.fromModel(model));
-            check(baked.getBone("head").isPresent(),preset.name);
+            check(baked.getBone("head").isPresent(),preset.nameKey);
             baked.getBone("hitbox").ifPresent(bone->{
                 for(var cube:bone.getCubes()) for(var face:cube.quads()) check(face==null,"Visible hitbox");
             });
@@ -47,7 +50,7 @@ public class EditorChecks {
             check(copy.attack.equals("attack") && animations.containsKey(copy.attack),"Attack clip saved");
             for(String bone:raw.getAsJsonObject(copy.attack).getAsJsonObject("bones").keySet())
                 check(baked.getBone(bone).isPresent(),"Unknown attack bone "+bone);
-            check(animations.containsKey(copy.idle) && animations.containsKey(copy.walk) && animations.containsKey(copy.visual().ride()),preset.name);
+            check(animations.containsKey(copy.idle) && animations.containsKey(copy.walk) && animations.containsKey(copy.visual().ride()),preset.nameKey);
             check(ImageIO.read(png).getWidth()==128 && ImageIO.read(icon).getWidth()==48,"Texture");
             System.out.println(preset.name()+" "+animations.size()+" clips");
         }
@@ -271,6 +274,39 @@ public class EditorChecks {
         instant.mode="PATROL";
         check(!instant.instant(),"Patrol never uses quest teleport");
         System.out.println("Round trip: acceptance, ready, hand-in, intermediate waypoints, resume and teleport passed");
+    }
+    private static void stayOnAcceptChecks() {
+        var cfg=NpcConfig.fresh();
+        var q=new NpcConfig.Quest();q.repeatable=true;
+        q.goals.add(new NpcConfig.Goal("ITEM","minecraft:apple",1));
+        var catalog=new QuestCatalog();catalog.replace(List.of(q));
+        var route=cfg.route;route.mode="QUEST";route.stage="ACCEPTED";route.quest=q.id;
+        route.points.add(new NpcRoute.Waypoint(0,65,0));route.points.add(new NpcRoute.Waypoint(12,65,0));
+        var walk=NpcConfig.parse(NpcConfig.JSON.toJson(cfg)).route;
+        route.travel="TELEPORT";
+        var jump=NpcConfig.parse(NpcConfig.JSON.toJson(cfg)).route;
+        check(walk.staysAtB() && walk.stage.equals("ACCEPTED") && !walk.instant() && jump.instant(),"Save stay-on-accept routes");
+        var first=new CompoundTag();var second=new CompoundTag();
+        for(var data:List.of(first,second)) for(var key:QuestLogic.PLAYER_BUCKETS) data.put(key,new CompoundTag());
+        int[] apples={0};
+        java.util.function.Function<CompoundTag,QuestLogic> load=data->new QuestLogic(
+            data.getCompound("QiyingQuest"),data.getCompound("QiyingProgress"),java.util.UUID.randomUUID(),cfg,k->apples[0])
+            .global(catalog,data.getCompound("QiyingIssuers"),id->false).pastAttempts(data.getCompound(QuestLogic.PAST_ATTEMPTS));
+        var a=load.apply(first);var b=load.apply(second);
+        check(!walk.atB(a) && !jump.atB(a) && a.accept(q) && walk.atB(a) && jump.atB(a) && !walk.atB(b),"Personal departure on accept");
+        check(a.abandon(q) && a.state(q)==0 && a.canAccept(q) && walk.atB(load.apply(first.copy())),"Abandon retains only the departure");
+        QuestCommands.clear(first,q);
+        check(!walk.atB(a) && a.accept(q) && jump.atB(a),"Reset clears the departure");
+        apples[0]=1;
+        check(a.inspect(q).ready() && walk.atB(a) && a.complete(q,g->apples[0]--),"Submit while outbound");
+        check(walk.atB(load.apply(first.copy())) && jump.atB(a) && !jump.atB(b),"Stay at B after submission and reload");
+        check(a.accept(q) && walk.atB(a) && a.abandon(q) && jump.atB(a),"Stay during replay");
+        check(b.accept(q) && b.abandon(q) && jump.atB(b),"Separate second player");
+        QuestCommands.clear(first,null);
+        check(!walk.atB(load.apply(first)) && jump.atB(b),"Reset all is player-scoped");
+        catalog.replace(List.of());catalog.purge(second);
+        check(second.getCompound(QuestLogic.PAST_ATTEMPTS).isEmpty() && !jump.atB(b),"Delete removes departure history");
+        System.out.println("Permanent B on acceptance, abandon, replay, reload, reset and deletion passed");
     }
     private static void globalChecks() {
         var issuer=java.util.UUID.randomUUID();
@@ -589,6 +625,73 @@ public class EditorChecks {
         var crossing=new GuidePath(List.of(a,new GuideTool.Step(4,0,4),new GuideTool.Step(0,0,4),new GuideTool.Step(4,0,0)));
         crossing.progress(new net.minecraft.world.phys.Vec3(1,0,3));
         check(crossing.progress(new net.minecraft.world.phys.Vec3(2,0,2))>10,"Stay on current branch");
+
+        String dim="minecraft:overworld",other="minecraft:the_nether";
+        var old=NpcConfig.JSON.fromJson("""
+            {"dimension":"minecraft:overworld","points":[{"x":12,"y":0,"z":0}],"color":123}
+            """,GuideTool.Trail.class);
+        check(old.mode()==GuideTool.Mode.PARTICLES && old.size()==GuideTool.Size.NORMAL
+            && old.hideWithin()==1 && GuideArrow.aim(old,Vec3.ZERO,0)==null,"Legacy particle trail stays particle-only");
+        var directArrow=new GuideTool.Trail(dim,List.of(c),123,GuideTool.Mode.DIRECT,GuideTool.Size.LARGE,2);
+        check(GuideArrow.aim(directArrow,new Vec3(10,0,0),0)==null
+            && GuideArrow.aim(directArrow,new Vec3(9.99,0,0),0)!=null,"Hide radius is inclusive");
+        for(boolean first:List.of(true,false)) {
+            for(int yaw:new int[]{0,45,90,180,-90,270,360}) {
+                var offset=GuideArrow.frontOffset(yaw,first);
+                double angle=Math.toRadians(yaw);
+                var forward=new Vec3(-Math.sin(angle),0,Math.cos(angle));
+                check(offset.length()>.5 && offset.normalize().distanceTo(forward)<1e-4,
+                    "Arrow stays directly ahead at player yaw "+yaw+", first person="+first);
+            }
+        }
+        for(var delta:List.of(new Vec3(0,10,0),new Vec3(0,-10,0),new Vec3(10,0,0),new Vec3(-10,0,0),
+                new Vec3(0,0,10),new Vec3(0,0,-10),new Vec3(3100,-75,99))) {
+            var arrow=directArrow.recordPoint(dim,new GuideTool.Step(delta.x,delta.y,delta.z));
+            check(arrow.points().size()==1,"Direct retarget replaces endpoint");
+            var aim=GuideArrow.aim(arrow,Vec3.ZERO,.73f);
+            var forward=aim.orient(new org.joml.Matrix4f()).transformDirection(new org.joml.Vector3f(0,0,1));
+            check(new Vec3(forward).distanceTo(delta.normalize())<1e-5,"3D arrow tip toward "+delta);
+        }
+        var mixed=new GuideTool.Trail(dim,List.of(a),456,GuideTool.Mode.BOTH,GuideTool.Size.SMALL,.5).recordPoint(dim,c);
+        check(mixed.points().equals(List.of(a,c)) && GuideArrow.aim(mixed,Vec3.ZERO,0)!=null
+            && mixed.recordPoint(other,c)==null,"Combined arrow uses route end, no cross-dimensional lines");
+        var edited=new GuideTool.Trail(dim,mixed.points(),456,GuideTool.Mode.DIRECT,GuideTool.Size.SMALL,.5);
+        var replacement=new GuideTool.Step(-7,22,4);
+        check(edited.recordPoint(dim,replacement).points().equals(List.of(a,replacement))
+            && mixed.points().equals(List.of(a,c)) && edited.recordPoint(other,replacement)==null,
+            "Editing only the destination keeps the old draft and all intermediate points intact");
+        check(directArrow.recordPoint(other,replacement).dimension().equals(other),
+            "A single destination can move to another dimension");
+        var q=new NpcConfig.Quest();
+        var g1=new NpcConfig.Goal("KILL","minecraft:zombie",2);
+        var g2=new NpcConfig.Goal("ITEM","minecraft:apple",1);
+        q.goals.addAll(List.of(g1,g2));
+        var guides=new GuideTool.Book();
+        guides.paths.put(q.progressKey+"/"+g1.key(),directArrow);
+        guides.paths.put(q.progressKey+"/"+g2.key(),mixed);
+        var root=new CompoundTag();guides.save(root);
+        var loaded=new GuideTool.Book();loaded.load(root);
+        check(loaded.paths.equals(guides.paths),"Arrow settings and points persist");
+        check(loaded.active(q,List.of(1,0),dim).equals(directArrow) && loaded.active(q,List.of(2,0),dim).equals(mixed)
+            && loaded.active(q,List.of(1,0),dim).equals(directArrow),"First unfinished guide per viewer");
+        check(loaded.active(q,List.of(2,1),dim)==null && loaded.active(q,List.of(0,0),other)==null
+            && loaded.active(null,List.of(),dim)==null,"Finished, other dimension and untracked hide guides");
+        var empty=new GuideTool.Trail(dim,List.of(),123,GuideTool.Mode.PARTICLES,GuideTool.Size.NORMAL,1);
+        var glow=empty.highlightBlock(dim,BlockPos.ZERO);
+        check(empty.empty() && !glow.empty() && glow.highlight()==0L && !glow.arrow()
+            && glow.points().isEmpty() && old.highlight()==null,"Standalone highlight includes origin; legacy has none");
+        var pos=new BlockPos(-44,-13,102);
+        var both=mixed.highlightBlock(dim,pos);
+        check(both.points().equals(mixed.points()) && BlockPos.of(both.recordPoint(dim,replacement).highlight()).equals(pos)
+            && mixed.highlightBlock(other,pos)==null && glow.recordPoint(other,a)==null,"Guide and highlight share a dimension");
+        guides.paths.put(q.progressKey+"/"+g1.key(),glow);
+        guides.paths.put(q.progressKey+"/"+g2.key(),both);
+        guides.save(root);
+        var reload=new GuideTool.Book();reload.load(root);
+        check(reload.highlighted(q,g1) && reload.active(q,List.of(0,0),dim).equals(glow)
+            && reload.active(q,List.of(2,0),dim).equals(both) && reload.active(q,List.of(2,0),other)==null,
+            "Standalone and combined highlights persist, switch and hide with the tracked objective");
+        System.out.println("Guide modes, legacy data, forward anchor, six axes, radius, highlights, tracking and persistence passed");
     }
     private static void multiAcceptChecks() {
         var c=NpcConfig.fresh();
@@ -635,7 +738,7 @@ public class EditorChecks {
         check(goal.hint.equals("走 2.2 格  找雏克（当前）"),"Preserve custom hint");
         var pos=new net.minecraft.world.phys.Vec3(3,4,0);
         var range=NpcTargets.Range.nearby(net.minecraft.world.phys.Vec3.ZERO,pos,true);
-        check(range.location().equals("5.0 格") && NpcTargets.Range.nearby(pos,pos,false).location().equals("约 0.0 格"),"Range formatting");
+        check(NpcLabels.distance(range.location()).equals("5.0 格") && NpcLabels.distance(NpcTargets.Range.nearby(pos,pos,false).location()).equals("约 0.0 格"),"Range formatting");
         var names=java.util.Map.of("range:"+id,range.location());
         check(NpcLabels.progress(goal,0,0,names).equals("5.0 格  0/1") && NpcLabels.progress(goal,1,0,names).equals("1/1"),"Pending distance only");
         var index=new NpcTargets();
@@ -773,6 +876,7 @@ public class EditorChecks {
             check(!other.expire(q) && other.state(q)==1 && other.abandon(q) && other.canAccept(q),"Independent timers and voluntary abandon");
             check(!book.completed(q) && book.canAccept(q)==retry && book.offers(option).isEmpty()!=retry
                 && !progress.contains(q.progressKey) && !issuers.contains(q.progressKey),"Failure does not credit completion");
+            check(book.hasAccepted(q.id),"Timeout preserves departure whether retry is enabled or locked");
             if(!retry) {
                 check(!book.accept(q),"No retry even for a repeatable quest");
                 QuestCommands.clear(player,q);
@@ -847,6 +951,70 @@ public class EditorChecks {
         check(NpcConfig.parse(NpcConfig.JSON.toJson(old)).hasDialogue(),"Explicit greeting survives save");
         System.out.println("Silent NPCs, hidden openings, legacy greeting, option menus and talk preview passed");
     }
+    private static void playerSkinChecks() throws Exception {
+        var c=NpcConfig.parse("{\"appearance\":\"steve\"}");
+        check(c!=null && c.visual().skin()==null && !NpcConfig.JSON.toJson(c).contains("\"skin\""),"Legacy skin default");
+        int[] pixels=new java.util.Random(42).ints(4096).toArray();
+        c.skin=NpcSkin.pack("Test_12",true,pixels);
+        check(NpcNetwork.fits(c) && java.util.Arrays.equals(pixels,c.skin.unpack()),"Lossless skin encoding and size");
+        var saved=NpcConfig.parse(NpcConfig.JSON.toJson(c));
+        var json=NpcConfig.JSON.toJson(saved.visual("walk"));
+        check(json.length()<32767 && c.skin.equals(NpcConfig.JSON.fromJson(json,NpcConfig.Visual.class).skin()),"Route visual skin sync");
+        saved.appearance="vanilla";check(saved.visual().skin()==null,"Mob inherits player skin");
+        NpcPreset.DOCTOR.apply(saved);check(saved.visual().skin()==null,"Preset inherits player skin");
+        saved.appearance="steve";check(c.skin.equals(saved.visual().skin()),"Player skin lost on model switch");
+        saved.skin=new NpcSkin("Steve",false,"invalid!");
+        check(saved.clean().skin==null && new NpcSkin("../",false,c.skin.pixels()).unpack()==null
+            && new NpcSkin("A",false,"A".repeat(22001)).unpack()==null,"Malformed skin data");
+        var legacy=new int[64*32];java.util.Arrays.fill(legacy,0xff111111);
+        legacy[20*64+4]=0xff123456;legacy[20*64+44]=0xffabcdef;
+        var full=NpcSkins.normalize(legacy);
+        check(full.length==4096 && full[32]==0 && full[52*64+23]==0xff123456 && full[52*64+39]==0xffabcdef,"Legacy mirrored limbs and hat");
+        for(String type:List.of("slim","wide")) {
+            try(var reader=new InputStreamReader(resource(QiyingNpc.MOD_ID+":geo/player_"+type+".geo.json"),StandardCharsets.UTF_8)) {
+                var model=KeyFramesAdapter.GEO_GSON.fromJson(reader,Model.class);
+                var baked=new BakedModelFactory.Builtin().constructGeoModel(GeometryTree.fromModel(model));
+                for(var bone:List.of("head","body","left_arm","right_arm","left_leg","right_leg"))
+                    check(baked.getBone(bone).orElseThrow().getCubes().size()==2,"Missing clothing layer "+bone);
+                for(var side:List.of("right","left")) {
+                    var hand=baked.getBone(side+"_hand").orElseThrow();
+                    check(hand.getParent()==baked.getBone(side+"_arm").orElseThrow()
+                        && Math.abs(hand.getPivotX())==(type.equals("slim")?5.5f:6f),"Player hand "+type);
+                }
+            }
+        }
+        System.out.println("Player skin import, persistence, geometry and sync passed");
+    }
+    private static void armorChecks() throws Exception {
+        var part=new net.minecraft.client.model.geom.ModelPart(List.of(),java.util.Map.of());
+        for(var rig:List.of("steve","player_wide","player_slim")) {
+            try(var reader=new InputStreamReader(resource(QiyingNpc.MOD_ID+":geo/"+rig+".geo.json"),StandardCharsets.UTF_8)) {
+                var model=KeyFramesAdapter.GEO_GSON.fromJson(reader,Model.class);
+                var baked=new BakedModelFactory.Builtin().constructGeoModel(GeometryTree.fromModel(model));
+                var root=baked.getBone("root").orElseThrow();
+                for(var name:List.of("head","body","right_arm","left_arm","right_leg","left_leg")) {
+                    var bone=baked.getBone(name).orElseThrow();
+                    check(bone.getParent()==root && root.getParent()==null,"Armor hierarchy "+rig+" "+name);
+                    boolean holding=name.endsWith("_arm");
+                    bone.setPosX(.5f);bone.setPosY(-.25f);bone.setPosZ(1);
+                    bone.setRotX(.8f);bone.setRotY(-.27f);bone.setRotZ(.1f);
+                    bone.setScaleY(.9f);
+                    NpcArmor.Rig.copyPose(bone,part,holding);
+                    var armor=new com.mojang.blaze3d.vertex.PoseStack();
+                    armor.scale(-1,-1,1);armor.translate(0,-1.5f,0);
+                    part.translateAndRotate(armor);
+                    // Compare the armor's local axes at the joint with GeckoLib's live bone.
+                    if(holding) bone.setRotX(.4f+(float)Math.PI/10);
+                    var geo=new com.mojang.blaze3d.vertex.PoseStack();
+                    software.bernie.geckolib.util.RenderUtil.prepMatrixForBone(geo,bone);
+                    software.bernie.geckolib.util.RenderUtil.translateToPivotPoint(geo,bone);
+                    geo.scale(-1,-1,1);
+                    check(armor.last().pose().equals(geo.last().pose(),.00001f),"Armor attachment "+rig+" "+name);
+                }
+            }
+        }
+        System.out.println("Player armor pivots, held poses and animated limbs passed");
+    }
     private static void handChecks() throws Exception {
         var c=NpcConfig.parse("{\"main\":\"minecraft:diamond_sword\",\"off\":\"minecraft:shield\"}");
         var zero=NpcConfig.HandPose.ZERO;
@@ -884,7 +1052,177 @@ public class EditorChecks {
         }
         System.out.println("Hand settings, independent reset and vanilla player grip alignment passed");
     }
+    private static void acousticChecks() {
+        var walls = new SoundBarriers();
+        var panel = new BlockPos(16,-4,-1);
+        Vec3 left = panel.west(3).getCenter(), right = panel.east(3).getCenter();
+        check(!walls.blocks(left,right),"No walls");
+        walls.set(panel,true);
+        check(walls.blocks(left,right) && walls.blocks(right,left),"Single panel, both directions across chunks");
+        check(!walls.blocks(left,left) && !walls.blocks(left,left.add(1,0,2)),"Same side");
+        check(!walls.blocks(left.add(0,0,.51),right.add(0,0,.51)),"Clear of wall edge");
+        check(walls.blocks(left.add(0,0,.49),right.add(0,0,.49)),"Just inside wall edge");
+        check(walls.blocks(left.add(0,-1,2),right.add(0,1,-2)),"Oblique path");
+        var cornerA = panel.west().getCenter();
+        var cornerB = panel.north().getCenter();
+        check(!walls.blocks(cornerA,cornerB) && !walls.blocks(cornerB,cornerA),"Merely grazing a corner is symmetric");
+        check(!walls.blocks(left,left.add(2.5,0,0)) && !walls.blocks(left.add(2.5,0,0),left),"Ends exactly at wall");
+        check(walls.blocks(panel.above(2).getCenter(),panel.below(2).getCenter()),"Vertical path");
+        check(walls.blocks(left,right.add(2000000,0,0)) && !walls.blocks(left,left.add(-2000000,0,0)),"Distant source");
+        for (int y=-1;y<=1;y++) for (int z=-1;z<=1;z++) walls.set(panel.offset(0,y,z),true);
+        walls.set(panel,false);
+        check(!walls.blocks(left,right) && walls.blocks(left.add(0,1,0),right.add(0,1,0)),"Only sound through the opening passes");
+        walls.unload(new ChunkPos(panel));
+        check(!walls.blocks(left.add(0,1,0),right.add(0,1,0)) && !walls.empty(),"Unload removes only one chunk");
+        walls.clear();
+        check(walls.empty(),"No stale walls");
+        System.out.println("Directional sound barriers, openings, chunk boundaries and removal passed");
+    }
+
+    private static void disguiseChecks() throws Exception {
+        acousticChecks();
+        try (var model=new InputStreamReader(resource("qiying_npc:models/block/soundproof_block.json"), StandardCharsets.UTF_8)) {
+            check(JsonParser.parseReader(model).getAsJsonObject().getAsJsonArray("elements").isEmpty(),"Invisible soundproof block");
+        }
+        try (var model=new InputStreamReader(resource("qiying_npc:models/item/npc_disguise.json"), StandardCharsets.UTF_8)) {
+            var layer=JsonParser.parseReader(model).getAsJsonObject().getAsJsonObject("textures").get("layer0").getAsString();
+            try (var png=resource(layer.replace(":",":textures/")+".png")) {
+                var icon=ImageIO.read(png);
+                check(icon.getWidth()==16 && icon.getHeight()==16,"Disguise tool icon");
+            }
+        }
+        for (var lang:List.of("zh_cn","en_us")) {
+            try (var reader=new InputStreamReader(resource("qiying_npc:lang/"+lang+".json"), StandardCharsets.UTF_8)) {
+                var labels=JsonParser.parseReader(reader).getAsJsonObject();
+                check(labels.has("item.qiying_npc.npc_disguise"),"Disguise tool name "+lang);
+                check(labels.has("block.qiying_npc.soundproof_block"),"Soundproof block "+lang);
+                check(labels.has("qiying.soundproof.help") && labels.has("qiying.soundproof.markers"),"Wall tooltip "+lang);
+                for (var label:List.of("help","repeat","stale","unsupported","restored","sampled","hidden","textured","applied","settings"))
+                    check(labels.has("qiying.disguise."+label),"Disguise tool "+label+" "+lang);
+            }
+        }
+        System.out.println("Block disguise item, icon and translations passed");
+    }
+
+    private static void checkKnownPanel(List<PonderTriggers.Rule> rules) {
+        var panel = new PonderTool.Panel(rules, null, false);
+        var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),
+            net.minecraft.core.RegistryAccess.EMPTY, net.neoforged.neoforge.network.connection.ConnectionType.NEOFORGE);
+        try {
+            var codec = NpcNetwork.ToClient.CODEC;
+            PonderPlayback.knownPackets(rules, packet -> codec.encode(buffer, packet));
+            var json = new StringBuilder();
+            while (buffer.isReadable()) {
+                var packet = codec.decode(buffer);
+                if (packet.kind().equals("ponderKnown")) {
+                    check(!buffer.isReadable() && panel.equals(NpcConfig.JSON.fromJson(json.toString(), PonderTool.Panel.class)),
+                        "Ponder list round trip");
+                    return;
+                }
+                check(packet.kind().equals("ponderKnownPart"), "Unexpected Ponder list packet");
+                json.append(packet.data());
+            }
+            throw new AssertionError("Missing Ponder list terminator");
+        } finally {
+            buffer.release();
+        }
+    }
+
+    private static void ponderChecks() throws Exception {
+        var book = new PonderTriggers();
+        var id = java.util.UUID.randomUUID();
+        var other = java.util.UUID.randomUUID();
+        var a = java.util.UUID.randomUUID();
+        var b = java.util.UUID.randomUUID();
+        String scene = "create:mechanical_press|create:press";
+        String dim = "minecraft:overworld";
+        var rule = new PonderTriggers.Rule(id, dim, BlockRef.fixed(new BlockPos(2, 64, -3)), "minecraft:chest", 8, scene);
+        var item = new PonderTriggers.Rule(other, "", null, "minecraft:apple", 0, scene);
+        var creature = new PonderTriggers.Rule(java.util.UUID.randomUUID(), PonderTriggers.ENTITY_DIMENSION,
+            null, "minecraft:zombie", 12, scene);
+        checkKnownPanel(List.of());
+        checkKnownPanel(List.of(rule, item, creature));
+        checkKnownPanel(java.util.Collections.nCopies(400, rule));
+        System.out.println("Ponder list codec: empty, populated and multipart responses passed");
+        book.rules.put(id, rule);
+        book.rules.put(other, item);
+        book.rules.put(creature.id(), creature);
+        var center = rule.anchor().block().getCenter();
+        check(rule.active() && item.active() && creature.active() && creature.entity() && creature.radius()==12
+            && !PonderTriggers.validScene("create:press|"), "Ponder bindings");
+        check(rule.near(dim,center.add(8,0,0),rule.target(),center)
+            && !rule.near(dim,center.add(8.1,0,0),rule.target(),center)
+            && !rule.near("minecraft:the_end",center,rule.target(),center)
+            && !rule.near(dim,center,"minecraft:stone",center), "Ponder range, dimension and block type");
+        var first = book.progress(a);
+        first.observe(id,true,true);
+        check(!first.observe(id,true,false) && first.waiting.isEmpty(),"Ponder no popup at save");
+        first.observe(id,false,false);
+        check(first.observe(id,true,false) && !first.observe(id,true,false),"Ponder only one pending per rule");
+        check(first.observe(other,true,false) && first.waiting.size()==2,"Ponder independent pending items");
+        check(first.opened(id) && !first.opened(id) && !first.observe(id,true,false),"Ponder acknowledged once");
+        check(book.progress(b).observe(id,true,false),"Ponder second player");
+        book.progress(b).observe(other,true,true);
+        var root = new CompoundTag();
+        book.save(root);
+        var legacy = java.util.UUID.randomUUID();
+        root.getCompound("PonderRules").putString(legacy.toString(), "{\"id\":\""+legacy+"\",\"dimension\":\""+dim
+            +"\",\"anchor\":{\"pos\":0},\"radius\":8,\"scene\":\""+scene+"\"}");
+        var loaded = new PonderTriggers();
+        loaded.load(root);
+        check(!loaded.rules.get(legacy).active(), "Ponder old bookmarks require a confirmed block");
+        check(loaded.rules.get(id).equals(rule) && loaded.rules.get(other).equals(item)
+            && loaded.rules.get(creature.id()).equals(creature), "Ponder rule persistence");
+        check(!loaded.progress(a).needsCheck(id) && loaded.progress(a).opened(other)
+            && loaded.progress(b).opened(id) && !loaded.progress(b).observe(other,true,false),"Ponder saved progress");
+        check(loaded.move("minecraft:overworld",
+            ref -> BlockRef.fixed(ref.block().offset(4, 1, -2))), "Ponder moving anchor");
+        check(loaded.rules.get(id).anchor().block().equals(new BlockPos(6,65,-5)) && loaded.rules.get(other).equals(item)
+            && !loaded.progress(a).needsCheck(id), "Moving an anchor does not rearm a scene");
+        loaded.remove(id);
+        check(loaded.progress(a).needsCheck(id) && loaded.progress(b).needsCheck(id)
+            && !loaded.progress(a).needsCheck(other), "Ponder targeted deletion");
+        try (var png=resource("qiying_npc:textures/item/npc_ponder.png")) {
+            var icon=ImageIO.read(png);
+            check(icon.getWidth()==16 && icon.getHeight()==16,"Ponder tool icon");
+        }
+        System.out.println("Ponder: proximity, inventory, per-player receipts, pending queue, migration, moving anchors and deletion passed");
+    }
+
+    private static void languageChecks() throws Exception {
+        var reference=new java.util.HashMap<String,Long>();
+        var slots=java.util.regex.Pattern.compile("%(?:[0-9]+\\$)?s");
+        var languages=List.of("en_us","ko_kr","ja_jp","zh_cn");
+        for(String lang:languages) {
+            var strings=new java.util.HashMap<String,String>();
+            try(var input=resource("qiying_npc:lang/"+lang+".json")) {
+                net.minecraft.locale.Language.loadFromJson(input,strings::put);
+            }
+            var counts=new java.util.HashMap<String,Long>();
+            strings.forEach((key,value)->{
+                check(!value.isBlank(),lang+" missing "+key);
+                counts.put(key,slots.matcher(value).results().count());
+            });
+            if(reference.isEmpty()) reference.putAll(counts);
+            check(reference.equals(counts),lang+" translation keys or parameters differ");
+            net.minecraft.locale.Language.getInstance().getLanguageData().putAll(strings);
+            check(NpcLang.tr("qiying.ui.home").equals(List.of("Home","홈","ホーム","主页").get(languages.indexOf(lang))),"Language switch "+lang);
+            check(NpcLang.initialName(lang).equals(strings.get("qiying.default.traveler")),"New NPC name "+lang);
+            check(NpcLabels.distance("~3.5").contains("3.5") && NpcLabels.distance("minecraft:the_end").equals("minecraft:the_end"),"Distance "+lang);
+            check(NpcLang.tr("qiying.hud.key_hint","F6").contains("F6"),"Key hint "+lang);
+            check(NpcLabels.category("自定义任务").equals("自定义任务"),"Custom category "+lang);
+            var g=new NpcConfig.Goal();g.hint="自定义目标 @p";
+            check(NpcLabels.goal(g,java.util.Map.of()).equals(g.hint),"Custom goal "+lang);
+            for(String key:NpcConfig.Gate.LABELS) check(strings.containsKey(key),"State "+key);
+            for(var preset:NpcPreset.values()) check(strings.containsKey(preset.nameKey),"Preset "+preset);
+        }
+        System.out.println("Language files and localized UI passed: "+reference.size()+" entries per language");
+    }
+
     public static void main(String[] args) throws Exception {
+        languageChecks();
+        playerSkinChecks();
+        armorChecks();
         handChecks();
         scopedKillChecks();deadlineChecks();silentDialogueChecks();
         commandChecks();rewardChecks();
@@ -896,7 +1234,7 @@ public class EditorChecks {
         check(NpcConfig.parse(NpcConfig.JSON.toJson(steve)).attack.isEmpty(),"Disable attack");
         steve.attack="animation.guard.slash";
         check(NpcConfig.parse(NpcConfig.JSON.toJson(steve)).attack.equals(steve.attack),"Custom attack");
-        for (String tool : java.util.List.of("npc_editor", "npc_pathfinder", "npc_guide", "npc_copy", "npc_rider")) {
+        for (String tool : java.util.List.of("npc_editor", "npc_pathfinder", "npc_guide", "npc_copy", "npc_rider", "npc_disguise", "npc_ponder")) {
             check(EditorChecks.class.getResource("/data/" + QiyingNpc.MOD_ID + "/recipe/" + tool + ".json") == null,
                 "Unexpected crafting recipe for administrator tool " + tool);
         }
@@ -924,5 +1262,8 @@ public class EditorChecks {
         check(NpcPreset.values().length==12,"Preset count");
         for(var preset:NpcPreset.values()) testPreset(preset);
         timeChecks(); replayChecks(); questChecks(); globalChecks(); chapterChecks(); workflowChecks(); favorChecks(); routeChecks(); roundTripChecks(); localFiles();
+        stayOnAcceptChecks();
+        disguiseChecks();
+        ponderChecks();
     }
 }

@@ -26,7 +26,9 @@ final class GuidePath {
         Vec3 last=null;
         double total=0;
         for(var step:points) {
-            var next=new Vec3(step.x(),step.y(),step.z());
+            // An unloaded contraption leaves a gap, not a line to its local coordinates.
+            if(step==null) {last=null;continue;}
+            var next=step.position();
             if(last!=null) {
                 var delta=next.subtract(last);
                 double len=delta.length();

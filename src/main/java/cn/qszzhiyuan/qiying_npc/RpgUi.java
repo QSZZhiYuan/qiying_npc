@@ -1,5 +1,7 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.gui.components.EditBox;
@@ -16,6 +18,24 @@ final class RpgUi {
     static void center(GuiGraphics g,String text,int x,int y,int color) {
         var font=Minecraft.getInstance().font;
         g.drawString(font,text,x-font.width(text)/2,y,color,false);
+    }
+    static void centerFit(GuiGraphics g,String text,int center,int y,int width,int color) {
+        int span=Math.min(width,Minecraft.getInstance().font.width(text));
+        fit(g,text,center-span/2,y,width,color);
+    }
+    static void fit(GuiGraphics g,String text,int x,int y,int width,int color) {
+        var font=Minecraft.getInstance().font;
+        int measured=font.width(text);
+        if(measured<=width) {g.drawString(font,text,x,y,color,false);return;}
+        if(width<1) return;
+        float scale=Math.max(.75f,width/(float)measured);
+        int limit=(int)(width/scale);
+        String visible=measured>limit?font.plainSubstrByWidth(text,Math.max(0,limit-font.width("…")))+"…":text;
+        g.pose().pushPose();
+        g.pose().translate(x,y+(1-scale)*4,0);
+        g.pose().scale(scale,scale,1);
+        g.drawString(font,visible,0,0,color,false);
+        g.pose().popPose();
     }
     static void art(GuiGraphics g,String name,int x,int y,int w,int h,int sw,int sh) {
         g.blit(QiyingNpc.id("textures/gui/"+name+".png"),x,y,w,h,0f,0f,sw,sh,sw,sh);
@@ -43,7 +63,7 @@ final class RpgUi {
         @Override protected void renderWidget(GuiGraphics g,int mx,int my,float delta) {
             boolean selected=getMessage().getString().startsWith("◆"), hot=isHoveredOrFocused() && active;
             int x=getX(),y=getY(),w=getWidth(),h=getHeight();
-            boolean danger=getMessage().getString().startsWith("删除") || getMessage().getString().equals("确认删除") || getMessage().getString().equals("确认放弃") || getMessage().getString().equals("放弃任务");
+            boolean danger=getMessage().getString().startsWith(tr("qiying.ai.delete")) || getMessage().getString().equals(tr("qiying.dialog.confirm_delete")) || getMessage().getString().equals(tr("qiying.journal.confirm_abandon")) || getMessage().getString().equals(tr("qiying.journal.abandon"));
             int border=hot || selected?0xff43221a:active?0xff704421:0xff997b53;
             int upper=hot?0xffa34d31:selected?0xff376453:active?0xfff5d99b:0xffd2b991;
             int lower=hot?0xff702b23:selected?0xff193e37:active?0xffd5a766:0xffbca079;
@@ -64,8 +84,9 @@ final class RpgUi {
             var f=Minecraft.getInstance().font;
             String label=getMessage().getString().replaceFirst("^◆ *","");
             int pad=(hot||selected)&&w>65?16:8;
-            if(f.width(label)>w-pad) label=f.plainSubstrByWidth(label,Math.max(0,w-pad-f.width("…")))+"…";
-            center(g,label,x+w/2,y+(h-8)/2,!active?0xff715638:hot||selected?IVORY:danger?0xff8e221b:TEXT);
+            int color=!active?0xff715638:hot||selected?IVORY:danger?0xff8e221b:TEXT;
+            if(f.width(label)>w-pad) fit(g,label,x+pad/2,y+(h-8)/2,w-pad,color);
+            else center(g,label,x+w/2,y+(h-8)/2,color);
         }
     }
     static Button button(int x,int y,int w,int h,String caption,Runnable action) { return new Tile(x,y,w,h,caption,action,null); }
@@ -106,7 +127,7 @@ final class RpgUi {
         }
     }
     static void section(GuiGraphics g,int x,int y,int w,String title) {
-        g.drawString(Minecraft.getInstance().font,title,x+9,y+7,GOLD,false);
+        fit(g,title,x+9,y+7,w-18,GOLD);
         g.fill(x+7,y+19,x+w-7,y+20,0x9989572d);
         g.fill(x+7,y+20,x+w-7,y+21,0x99ffecb6);
     }

@@ -1,5 +1,7 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -46,9 +48,9 @@ final class NpcEdits {
         return changed;
     }
     static String rename(NpcConfig c, boolean task, String old, String id) {
-        if (id.isEmpty() || !NpcConfig.key(id).equals(id)) return "请使用小写字母、数字、点、横线或下划线";
+        if (id.isEmpty() || !NpcConfig.key(id).equals(id)) return tr("qiying.editing.use_lowercase_letters_digits_dots_hyphens");
         if (old.equals(id)) return "";
-        if (task ? c.quest(id)!=null : c.node(id)!=null) return "此编号已使用";
+        if (task ? c.quest(id)!=null : c.node(id)!=null) return tr("qiying.editing.id_already_in_use");
         if (task) {
             c.quest(old).id=id;
             for(var q:c.quests) {
@@ -120,25 +122,25 @@ final class NpcEdits {
             o.gate=q.id;
             o.when=action.equals("ACCEPT")?"NEW":"READY";
             o.next=node.id;
-            o.label=(action.equals("ACCEPT")?"接取 · ":"提交 · ")+q.title;
+            o.label=(action.equals("ACCEPT")?tr("qiying.dialogue.accept")+" · ":tr("qiying.dialogue.turn_in")+" · ")+q.title;
             additions.add(o);
         }
-        if (node.options.size()+additions.size()>8) return "该段空位不足，请腾出 "+additions.size()+" 个位置";
-        if (additions.isEmpty()) return "该段已绑定接取和提交";
+        if (node.options.size()+additions.size()>8) return tr("qiying.editing.not_enough_room_free_up", additions.size());
+        if (additions.isEmpty()) return tr("qiying.editing.this_node_already_has_accept_and");
         node.options.addAll(additions);
         return "";
     }
 
     // Build the whole branch only when both the directory and the source have space.
     static String hunt(NpcConfig config,NpcConfig.Node source,NpcConfig.Quest task) {
-        if(config.dialogue.size()>=24 || source.options.size()>5) return "需要一个空段落名额和三个选项空位";
+        if(config.dialogue.size()>=24 || source.options.size()>5) return tr("qiying.editing.needs_one_free_node_and_three");
         if(source.options.stream().anyMatch(o->o.taskIds().contains(task.id) || java.util.stream.IntStream.range(0,o.questCount()).anyMatch(i->o.condition(i).gate.equals(task.id))))
-            return "该段已有此任务的选项，请选择其他段落";
-        if(!source.when.equals("ANY")) return "请选择不限制任务状态的段落";
+            return tr("qiying.editing.this_node_already_links_the_quest");
+        if(!source.when.equals("ANY")) return tr("qiying.editing.choose_a_node_without_quest_conditions");
         var report=new NpcConfig.Node();
         int i=1;
         do {report.id="report"+i++;} while(config.node(report.id)!=null);
-        report.text="你杀掉那些怪物了吗？";
+        report.text=tr("qiying.example.have_you_slain_the_monsters");
         report.gate=task.id; report.when="ACTIVE";
         if(task.goals.isEmpty()) {
             task.goals.add(new NpcConfig.Goal("KILL","minecraft:zombie",1));
@@ -147,11 +149,11 @@ final class NpcEdits {
         }
         task.npcOnly=true;
         config.dialogue.add(report);
-        branch(source,task,"接取 · "+task.title,"NEW","ACCEPT",source.id);
-        branch(source,task,"你杀掉那些怪物了吗？","ACTIVE","NONE",report.id);
-        branch(source,task,"交易","DONE","NONE","").trade=true;
-        branch(report,task,"还没有","INCOMPLETE","NONE","");
-        branch(report,task,"杀掉了","READY","COMPLETE",source.id);
+        branch(source,task,tr("qiying.dialogue.accept")+" · "+task.title,"NEW","ACCEPT",source.id);
+        branch(source,task,tr("qiying.example.have_you_slain_the_monsters"),"ACTIVE","NONE",report.id);
+        branch(source,task,tr("qiying.dialogue.trade"),"DONE","NONE","").trade=true;
+        branch(report,task,tr("qiying.example.not_yet"),"INCOMPLETE","NONE","");
+        branch(report,task,tr("qiying.example.they_re_gone"),"READY","COMPLETE",source.id);
         return "";
     }
     private static NpcConfig.Option branch(NpcConfig.Node node,NpcConfig.Quest task,String text,String when,String action,String next) {

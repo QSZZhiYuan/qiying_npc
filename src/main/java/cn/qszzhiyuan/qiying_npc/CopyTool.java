@@ -63,12 +63,12 @@ final class CopyTool extends Item {
         PacketDistributor.sendToPlayer(p,new NpcNetwork.ToClient("copyPanel",0,NpcConfig.JSON.toJson(panel)));
         return InteractionResult.CONSUME;
     }
-    private static void tip(ServerPlayer p,String s) {p.displayClientMessage(Component.literal(s),true);}
+    private static void tip(ServerPlayer p,String key,Object... args) {p.displayClientMessage(Component.translatable(key,args),true);}
     static void receive(ServerPlayer p,NpcNetwork.ToServer msg) {
         var session=sessions.get(p);
         if(!p.isHolding(QiyingNpc.COPY.get()) || !QiyingNpc.requireOperator(p)) return;
         if(session==null || !session.id.equals(msg.uuid()) || p.level().getGameTime()>session.until
-            || !session.dimension.equals(p.level().dimension().location().toString())) {tip(p,"请重新使用复制工具");return;}
+            || !session.dimension.equals(p.level().dimension().location().toString())) {tip(p,"qiying.copy.use_the_copy_tool_again");return;}
         var world=NpcWorld.of(p.server);
         if(msg.kind().equals("copyPart")) {
             if(session.source!=null || session.upload.length()+msg.data().length()>MAX_UPLOAD) {sessions.remove(p);return;}
@@ -78,9 +78,9 @@ final class CopyTool extends Item {
         if(session.source!=null) {
             if(!msg.kind().equals("copySave")) return;
             String title=NpcConfig.text(msg.data(),48).strip();
-            if(title.isBlank() || world.copies.values.size()>=256) {tip(p,"名称为空或服务端模板已满");return;}
+            if(title.isBlank() || world.copies.values.size()>=256) {tip(p,"qiying.copy.name_is_empty_or_server_storage");return;}
             world.copies.values.put(UUID.randomUUID(),new Template(title,session.source.origin,session.source.config));
-            world.setDirty();tip(p,"模板已保存到服务端 · "+title);return;
+            world.setDirty();tip(p,"qiying.copy.saved",title);return;
         }
         try {
             if(msg.kind().equals("copyDelete")) {
@@ -89,12 +89,12 @@ final class CopyTool extends Item {
             boolean cage=msg.kind().equals("copyCage");
             if(!cage && !msg.kind().equals("copyPlace") || cage && session.spot!=null) return;
             var t=msg.data().isEmpty()?NpcConfig.JSON.fromJson(session.upload.toString(),Template.class):world.copies.values.get(UUID.fromString(msg.data()));
-            if(t==null || t.config==null || t.origin==null) {tip(p,"模板不存在或格式无效");return;}
+            if(t==null || t.config==null || t.origin==null) {tip(p,"qiying.copy.missing_or_invalid_template");return;}
             var config=NpcConfig.parse(NpcConfig.JSON.toJson(t.config));
-            if(config==null) {tip(p,"模板过大或配置无效");return;}
+            if(config==null) {tip(p,"qiying.copy.template_too_large_or_invalid");return;}
             var dest=session.spot==null?p.blockPosition():session.spot;
             if(!dest.closerToCenterThan(p.position(),12) || !p.level().hasChunkAt(dest) || !p.level().isInWorldBounds(dest)
-                || !p.level().getWorldBorder().isWithinBounds(dest)) {tip(p,"位置不可用，请重新选择");return;}
+                || !p.level().getWorldBorder().isWithinBounds(dest)) {tip(p,"qiying.copy.position_unavailable_select_another");return;}
             config.natural=false;
             if(cage) {
                 config.unique=false;config.respawn=false;config.route=new NpcRoute();
@@ -108,26 +108,26 @@ final class CopyTool extends Item {
                 for(var o:n.options) {collect(references,o);references.addAll(o.taskIds());}
             }
             references.removeIf(id->world.tasks.get(id)!=null);
-            if(!references.isEmpty()) {tip(p,"当前世界缺少模板引用的任务 · "+references.iterator().next());return;}
+            if(!references.isEmpty()) {tip(p,"qiying.copy.missing_quest",references.iterator().next());return;}
             var error=NpcNetwork.validate(p,NpcNetwork.EMPTY,config,world.tasks.chapters());
             if(error==null) error=config.route.validate(config,p.serverLevel());
             config.quests=new ArrayList<>();
             if(error!=null) {p.displayClientMessage(Component.translatable(error),true);return;}
-            if(!NpcNetwork.fits(config)) {tip(p,"模板过大");return;}
+            if(!NpcNetwork.fits(config)) {tip(p,"qiying.copy.template_too_large");return;}
             if(cage) {
                 var profile=UUID.randomUUID();
                 if(NpcActions.hasConsole(config)) world.registerSpawner(profile,config);
                 var stack=spawner(profile,config);
                 if(!p.getInventory().add(stack)) p.drop(stack,false);
-                tip(p,"已获得 NPC 刷怪笼");return;
+                tip(p,"qiying.copy.received_npc_spawner");return;
             }
             var npc=QiyingNpc.NPC.get().create(p.level());if(npc==null) return;
             var feet=Ground.home(p.level(),dest);
             npc.moveTo(feet.x,feet.y,feet.z,p.getYRot()+180,0);npc.anchor=dest;
             npc.configure(config,true,true);
-            if(!p.level().noCollision(npc) || !p.level().addFreshEntity(npc)) {tip(p,"放置位置被阻挡");return;}
-            world.update(npc,config);tip(p,"已复制 · "+NpcText.plain(config.name));
-        } catch(RuntimeException | StackOverflowError invalid) {tip(p,"无法读取模板，请检查配置");}
+            if(!p.level().noCollision(npc) || !p.level().addFreshEntity(npc)) {tip(p,"qiying.copy.placement_blocked");return;}
+            world.update(npc,config);tip(p,"qiying.copy.copied",NpcText.plain(config.name));
+        } catch(RuntimeException | StackOverflowError invalid) {tip(p,"qiying.copy.cannot_read_template_check_its_settings");}
     }
     private static void collect(Set<String> refs,NpcConfig.Line line) {
         for(int i=0;i<line.questCount();i++) refs.add(line.condition(i).gate);
@@ -140,7 +140,7 @@ final class CopyTool extends Item {
         var tag=new CompoundTag();tag.put("SpawnData",spawn);tag.putShort("Delay",(short)20);
         var stack=new ItemStack(Items.SPAWNER);
         BlockItem.setBlockEntityData(stack,BlockEntityType.MOB_SPAWNER,tag);
-        stack.set(DataComponents.CUSTOM_NAME,Component.literal("刷怪笼 · "+NpcText.plain(config.name)));
+        stack.set(DataComponents.CUSTOM_NAME,Component.translatable("qiying.copy.spawner",NpcText.plain(config.name)));
         return stack;
     }
 }

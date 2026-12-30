@@ -1,5 +1,7 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -40,8 +42,8 @@ final class BackpackPicker {
             case BLOCK -> BuiltInRegistries.BLOCK.getKey(((BlockItem)stack.getItem()).getBlock()).toString();
             case STACK -> RewardItems.describe(level.registryAccess(),stack);
         };
-        if(value.isEmpty()) {error="组件无法完整复制或超过 4096 字符，请换一件物品";return;}
-        if(amount!=null && stack.getCount()>64) {error="数量超过 64，请先拆分这组物品";return;}
+        if(value.isEmpty()) {error=tr("qiying.inventory.components_cannot_be_copied_or_exceed");return;}
+        if(amount!=null && stack.getCount()>64) {error=tr("qiying.inventory.split_stacks_larger_than_64_first");return;}
         set.accept(value);
         if(amount!=null) amount.accept(stack.getCount());
         done.run();
@@ -77,16 +79,16 @@ final class BackpackPicker {
         for(int i=0;i<9;i++) add.accept(new Slot(l+i*s,t+3*s+4,s,i));
         for(int i=0;i<4;i++) add.accept(new Slot(l+i*s,t+4*s+8,s,39-i));
         add.accept(new Slot(l+4*s,t+4*s+8,s,40));
-        add.accept(RpgUi.button(l+6*s,t+4*s+8,3*s-2,s-2,"取消",cancel));
+        add.accept(RpgUi.button(l+6*s,t+4*s+8,3*s-2,s-2,tr("qiying.dialog.cancel"),cancel));
     }
     void draw(GuiGraphics g,int x,int top,int w,int bottom) {
         RpgUi.panel(g,x,top,w,bottom-top);
         String hint=switch(mode) {
-            case STACK -> amount==null?"复制物品及组件，原物品保留":"复制物品、组件和数量，原物品保留";
-            case ITEM -> "只选择物品种类，保留目标数量";
-            case BLOCK -> "选择方块物品，使用对应的方块 ID";
+            case STACK -> amount==null?tr("qiying.inventory.copy_the_item_and_components_keep"):tr("qiying.inventory.copy_the_item_components_and_count");
+            case ITEM -> tr("qiying.inventory.pick_item_type_only_keep_the");
+            case BLOCK -> tr("qiying.inventory.choose_a_block_item_to_use");
         };
         RpgUi.center(g,hint,x+w/2,top+6,RpgUi.MINT);
-        RpgUi.center(g,error.isEmpty()?"末行依次为头盔、胸甲、护腿、靴子和副手":error,x+w/2,bottom-14,RpgUi.GOLD);
+        RpgUi.center(g,error.isEmpty()?tr("qiying.inventory.last_row"):error,x+w/2,bottom-14,RpgUi.GOLD);
     }
 }

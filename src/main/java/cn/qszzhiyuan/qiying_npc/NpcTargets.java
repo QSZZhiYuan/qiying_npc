@@ -16,7 +16,7 @@ final class NpcTargets {
         static Range unavailable(String label) {return new Range(Double.MAX_VALUE,label);}
         static Range nearby(Vec3 player,Vec3 target,boolean loaded) {
             double distance=player.distanceTo(target);
-            return new Range(distance,(loaded?"":"约 ")+String.format(Locale.ROOT,"%.1f 格",distance));
+            return new Range(distance,(loaded?"":"~")+String.format(Locale.ROOT,"%.1f",distance));
         }
     }
     boolean known(UUID profile) {return instances.containsKey(profile);}

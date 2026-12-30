@@ -1,5 +1,7 @@
 package cn.qszzhiyuan.qiying_npc;
 
+import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
+
 import java.util.*;
 import java.util.function.*;
 import net.minecraft.client.gui.GuiGraphics;
@@ -20,7 +22,11 @@ abstract class ToolScreen extends Screen {
         return addRenderableWidget(RpgUi.button(l,t,width,19,label,action));
     }
     void text(int top,String text) {
-        addRenderableOnly((g,mx,my,t)->g.drawString(font,font.plainSubstrByWidth(text,w-30),x+14,top+5,RpgUi.TEXT,false));
+        addRenderableOnly((g,mx,my,t)->{
+            RpgUi.fit(g,text,x+14,top+5,w-30,RpgUi.TEXT);
+            if(font.width(text)>w-30 && mx>=x+14 && mx<x+w-16 && my>=top && my<top+17)
+                setTooltipForNextRenderPass(Component.literal(text));
+        });
     }
     boolean confirming() {return confirm!=null;}
     void ask(String message,Runnable action) {question=message;confirm=action;layout();}
@@ -32,8 +38,8 @@ abstract class ToolScreen extends Screen {
         w=Math.min(500,width-16);h=Math.min(315,height-14);x=(width-w)/2;y=(height-h)/2;pages=0;
         if(confirm!=null) {
             text(y+h/2-26,question);
-            button(x+14,y+h/2+4,w/2-16,"取消",this::onClose);
-            button(x+w/2+2,y+h/2+4,w/2-16,"确认删除",()->{var action=confirm;confirm=null;action.run();});
+            button(x+14,y+h/2+4,w/2-16,tr("qiying.dialog.cancel"),this::onClose);
+            button(x+w/2+2,y+h/2+4,w/2-16,tr("qiying.dialog.confirm_delete"),()->{var action=confirm;confirm=null;action.run();});
         } else content();
     }
     abstract void content();
@@ -41,7 +47,11 @@ abstract class ToolScreen extends Screen {
         PacketDistributor.sendToServer(new NpcNetwork.ToServer(kind,index,NpcNetwork.EMPTY,revision,data));
     }
     <T> void list(int top,int bottom,List<T> values,Function<T,String> label,Consumer<T> select) {
-        var box=RpgUi.input(x+12,top,w-128,18,"搜索");box.setValue(search);box.setHint(Component.literal("输入名称或编号搜索"));
+        list(top,bottom,values,label,v->"",select);
+    }
+    <T> void list(int top,int bottom,List<T> values,Function<T,String> label,Function<T,String> details,Consumer<T> select) {
+        var box=RpgUi.input(x+12,top,w-128,18,tr("qiying.ui.search"));box.setValue(search);box.setHint(Component.literal(tr("qiying.ui.search_by_name_or_id")));
+        box.setMaxLength(256);
         addRenderableWidget(box);
         per=Math.max(1,(bottom-top-23)/22);
         var buttons=new ArrayList<Button>();
@@ -56,21 +66,26 @@ abstract class ToolScreen extends Screen {
             if(!search.equals(value)) page=0;
             search=value;found.clear();
             String term=value.strip().toLowerCase(Locale.ROOT);
-            for(var v:values) if(label.apply(v).toLowerCase(Locale.ROOT).contains(term)) found.add(v);
+            for(var v:values) if(term.isEmpty() || label.apply(v).toLowerCase(Locale.ROOT).contains(term)
+                || details.apply(v).toLowerCase(Locale.ROOT).contains(term)) found.add(v);
             pages=Math.max(1,(found.size()+per-1)/per);page=Math.clamp(page,0,pages-1);
             prev.active=page>0;next.active=page+1<pages;
             for(int i=0;i<per;i++) {
                 var b=buttons.get(i);int k=page*per+i;b.visible=k<found.size();
                 if(b.visible) {
-                    var message=Component.literal(label.apply(found.get(k)));
-                    b.setMessage(message);b.setTooltip(font.width(message)>w-42?Tooltip.create(message):null);
+                    var entry=found.get(k);
+                    var message=Component.literal(label.apply(entry));
+                    String extra=details.apply(entry);
+                    b.setMessage(message);
+                    b.setTooltip(!extra.isBlank()?Tooltip.create(message.copy().append("\n"+extra)):
+                        font.width(message)>w-42?Tooltip.create(message):null);
                 }
             }
         });
         box.setValue(search);
         addRenderableOnly((g,mx,my,t)->{
             RpgUi.center(g,(page+1)+"/"+pages,x+w-62,top+5,RpgUi.TEXT);
-            if(found.isEmpty()) RpgUi.center(g,"没有匹配的条目",width/2,top+33,RpgUi.MUTED);
+            if(found.isEmpty()) RpgUi.center(g,tr("qiying.picker.no_matches"),width/2,top+33,RpgUi.MUTED);
         });
     }
     @Override public boolean mouseScrolled(double mx,double my,double dx,double dy) {

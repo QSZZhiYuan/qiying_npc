@@ -41,7 +41,7 @@ final class NpcDirectory {
             var pos=BlockPos.containing(target);
             entries.add(new Row(id,NpcText.plain(n.config.name),NpcText.plain(n.config.title),n.level().dimension().location().toString(),
                 pos.getX(),pos.getY(),pos.getZ(),p.level()==n.level()?p.position().distanceTo(target):-1,
-                n.naturalInstance?"自然生成":n.config.route.personal()?"个人路线":"手动放置"));
+                n.naturalInstance?"qiying.spawn.natural_spawning":n.config.route.personal()?"qiying.directory.personal_route":"qiying.directory.manually_placed"));
         });
         entries.sort(Comparator.comparingDouble((Row r)->r.distance<0?Double.MAX_VALUE:r.distance)
             .thenComparing(Row::dimension).thenComparing(Row::name).thenComparing(Row::id));
@@ -72,10 +72,10 @@ final class NpcDirectory {
         if(!QiyingNpc.requireOperator(p)) return;
         if(msg.kind().equals("directory")) {open(p);return;}
         var npc=loaded(p).get(msg.uuid());
-        if(npc==null) {error(p,"该 NPC 已卸载，请刷新列表");return;}
+        if(npc==null) {error(p,"qiying.directory.npc_unloaded_refresh_the_list");return;}
         if(msg.kind().equals("remote")) {
             var target=npc.visibleTo(p)?npc:RouteActors.source(npc);
-            if(target==null) {error(p,"NPC 原件未加载，请稍后刷新");return;}
+            if(target==null) {error(p,"qiying.directory.original_npc_not_loaded_refresh_later");return;}
             NpcNetwork.openEditor(p,target,true);
             return;
         }
@@ -97,7 +97,7 @@ final class NpcDirectory {
                     return;
                 }
             }
-        error(p,"附近没有安全落脚点");
+        error(p,"qiying.directory.no_safe_spot_nearby");
     }
     private static void error(ServerPlayer p,String message) {
         PacketDistributor.sendToPlayer(p,new NpcNetwork.ToClient("dirError",0,message));

@@ -11,17 +11,18 @@ import net.neoforged.neoforge.network.PacketDistributor;
 
 /** Only nearby, unfinished objectives are sent to their owner. The client never reports progress. */
 final class QuestBlocks {
-    record Mark(long pos,String target,String button,String held,int ticks,boolean bar) {}
+    record Mark(long pos,String target,String button,String held,int ticks,boolean bar,boolean particles,UUID carrier) {
+        BlockRef ref() {return new BlockRef(carrier,pos);}
+    }
     record Markers(String dimension,List<Mark> marks) {}
     private static final Map<ServerPlayer,Markers> last=new WeakHashMap<>();
     private static final Map<ServerPlayer,Press> presses=new WeakHashMap<>();
-    private record Press(String dim,BlockPos pos,String button,String item,String block,int start,int seen) {}
+    private record Press(String dim,BlockRef ref,String button,String item,String block,int start,int seen) {}
     private record Pending(BlockEvent.BreakEvent event,String dimension,BlockPos pos,BlockState state) {}
     private static final Map<ServerPlayer,List<Pending>> breaks=new WeakHashMap<>();
     private static String dimension(ServerPlayer p) {return p.level().dimension().location().toString();}
-    private static BlockPos point(NpcConfig.Goal g) {return BlockPos.containing(g.point.x,g.point.y,g.point.z);}
     private static boolean matches(NpcConfig.Goal g,ServerPlayer p,BlockPos pos,BlockState state) {
-        return g.point!=null && g.point.dimension.equals(dimension(p)) && point(g).equals(pos)
+        return g.point!=null && g.point.dimension.equals(dimension(p)) && g.point.ref().equals(BlockRef.fixed(pos))
             && BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString().equals(g.target);
     }
     static void destroy(BlockEvent.BreakEvent e) {
@@ -46,19 +47,22 @@ final class QuestBlocks {
     static void sync(ServerPlayer p) {
         var dim=dimension(p);
         var marks=new LinkedHashSet<Mark>();
+        var guides=NpcWorld.of(p.server).guides;
         var progress=NpcNetwork.bucket(p,"QiyingProgress");
         QuestEvents.active(p,(book,q)->{
             var data=progress.getCompound(q.progressKey);
             for(var g:q.goals) {
                 if(!g.block() || g.point==null || !dim.equals(g.point.dimension) || data.getInt(g.key())>=g.count) continue;
-                BlockPos pos=point(g);
-                if(!pos.closerToCenterThan(p.position(),48) || !p.level().hasChunkAt(pos)) continue;
-                marks.add(g.type.equals("CLICK")?new Mark(pos.asLong(),g.target,g.button,g.held,g.ticks(),g.progressBar)
-                    :new Mark(pos.asLong(),"","","",0,false));
+                var ref=g.point.ref();
+                var hit=ref.resolve(p.serverLevel());
+                if(hit==null || hit.location().distanceToSqr(p.position())>48*48) continue;
+                boolean particles=!guides.highlighted(q,g);
+                if(g.type.equals("CLICK")) marks.add(new Mark(ref.pos(),g.target,g.button,g.held,g.ticks(),g.progressBar,particles,ref.entity()));
+                else if(particles) marks.add(new Mark(ref.pos(),"","","",0,false,true,ref.entity()));
             }
         });
         var press=presses.get(p);
-        if(press!=null && (!press.dim.equals(dim) || marks.stream().noneMatch(m->m.pos==press.pos.asLong()
+        if(press!=null && (!press.dim.equals(dim) || marks.stream().noneMatch(m->m.ref().equals(press.ref)
             && m.button.equals(press.button) && m.target.equals(press.block) && (m.held.isEmpty() || m.held.equals(press.item)))))
             presses.remove(p);
         var current=new Markers(dim,List.copyOf(marks));
@@ -72,38 +76,37 @@ final class QuestBlocks {
         return BuiltInRegistries.ITEM.getKey(p.getMainHandItem().getItem()).toString();
     }
     private static boolean aimed(ServerPlayer p,Press press) {
-        if(!p.isAlive() || p.isSpectator() || !dimension(p).equals(press.dim) || !held(p).equals(press.item)
-            || !p.canInteractWithBlock(press.pos,0) || !p.level().hasChunkAt(press.pos)
-            || !BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(press.pos).getBlock()).toString().equals(press.block)) return false;
-        return p.pick(p.blockInteractionRange(),1,false) instanceof BlockHitResult hit
-            && hit.getType()==HitResult.Type.BLOCK && hit.getBlockPos().equals(press.pos);
+        if(!p.isAlive() || p.isSpectator() || !dimension(p).equals(press.dim) || !held(p).equals(press.item)) return false;
+        var hit=BlockRef.pick(p);
+        return hit!=null && hit.ref().equals(press.ref) && hit.type().equals(press.block);
     }
     static void input(ServerPlayer p,NpcNetwork.ToServer msg) {
         if(msg.number()==0) {presses.remove(p);return;}
         if(msg.number()<1 || msg.number()>4) return;
         String button=msg.number()%2==1?"LEFT":"RIGHT";
-        BlockPos pos;
-        try {pos=BlockPos.of(Long.parseLong(msg.data()));} catch(NumberFormatException e) {return;}
+        BlockRef ref;
+        try {ref=new BlockRef(msg.uuid().equals(NpcNetwork.EMPTY)?null:msg.uuid(),Long.parseLong(msg.data()));}
+        catch(NumberFormatException e) {return;}
         int now=p.tickCount;
         if(msg.number()>2) {
             var prev=presses.get(p);
-            if(prev==null || !prev.button.equals(button) || !prev.pos.equals(pos) || now==prev.seen) return;
+            if(prev==null || !prev.button.equals(button) || !prev.ref.equals(ref) || now==prev.seen) return;
             if(now-prev.seen>6 || !aimed(p,prev)) {presses.remove(p);return;}
-            presses.put(p,new Press(prev.dim,pos,button,prev.item,prev.block,prev.start,now));
+            presses.put(p,new Press(prev.dim,ref,button,prev.item,prev.block,prev.start,now));
             credit(p,prev,prev.seen-prev.start,now-prev.start);
             return;
         }
-        if(presses.containsKey(p) || !p.canInteractWithBlock(pos,0) || !p.level().hasChunkAt(pos)) return;
-        String block=BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(pos).getBlock()).toString();
-        var press=new Press(dimension(p),pos,button,held(p),block,now,now);
-        if(!aimed(p,press)) return;
+        if(presses.containsKey(p) || !p.isAlive() || p.isSpectator()) return;
+        var hit=BlockRef.pick(p);
+        if(hit==null || !hit.ref().equals(ref)) return;
+        var press=new Press(dimension(p),ref,button,held(p),hit.type(),now,now);
         presses.put(p,press);
         credit(p,press,-1,0);
     }
     private static void credit(ServerPlayer p,Press press,int previous,int elapsed) {
-        var state=p.level().getBlockState(press.pos);
         QuestEvents.visit(p,g->g.type.equals("CLICK") && g.button.equals(press.button) && g.ticks()>previous && g.ticks()<=elapsed
-            && (g.held.isEmpty() || g.held.equals(press.item)) && matches(g,p,press.pos,state));
+            && (g.held.isEmpty() || g.held.equals(press.item)) && g.point!=null && press.dim.equals(g.point.dimension)
+            && g.point.ref().equals(press.ref) && g.target.equals(press.block));
     }
     static void tick(ServerPlayer p) {
         var pending=breaks.remove(p);

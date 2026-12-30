@@ -22,7 +22,7 @@ final class RouteActors {
         if(actor!=null && actor.isAlive() && actor.level()==p.level() && actor.visibleTo(p))
             return NpcTargets.Range.nearby(p.position(),actor.position(),true);
         var saved=NpcNetwork.bucket(p,"QiyingRoutes").getCompound(profile.toString());
-        if(saved.getLong("DeadUntil")>p.level().getGameTime()) return NpcTargets.Range.unavailable("暂不可用");
+        if(saved.getLong("DeadUntil")>p.level().getGameTime()) return NpcTargets.Range.unavailable("qiying.distance.temporarily_unavailable");
         var r=config.route;
         var pos=resumePosition(saved,r,r.atB(QuestEvents.book(p,profile,config)));
         return NpcTargets.Range.nearby(p.position(),pos,false);

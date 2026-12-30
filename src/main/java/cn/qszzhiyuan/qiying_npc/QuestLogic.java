@@ -6,6 +6,8 @@ import net.minecraft.nbt.CompoundTag;
 
 /** All progress belongs to one player. The issuer's profile survives respawns. */
 final class QuestLogic {
+    static final String PAST_ATTEMPTS="QiyingPastAttempts";
+    static final List<String> PLAYER_BUCKETS=List.of("QiyingQuest","QiyingProgress","QiyingIssuers",PAST_ATTEMPTS);
     private final CompoundTag states, progress, favor;
     private final UUID profile;
     private final NpcConfig config;
@@ -17,8 +19,13 @@ final class QuestLogic {
     private final LongSupplier clock;
     private static final int TIMEOUT_LOCK=4;
     private CompoundTag issuers=new CompoundTag();
+    private CompoundTag pastAttempts;
     QuestLogic global(QuestCatalog tasks,CompoundTag acceptedFrom,Predicate<String> hasAdvancement) {
         catalog=tasks; lookup=tasks::get; issuers=acceptedFrom; advancement=hasAdvancement;
+        return this;
+    }
+    QuestLogic pastAttempts(CompoundTag attempts) {
+        pastAttempts=attempts;
         return this;
     }
 
@@ -43,6 +50,13 @@ final class QuestLogic {
     boolean hasCompleted(String id) {
         var q=lookup.apply(id);
         return q!=null && completed(q);
+    }
+    boolean hasAccepted(String id) {
+        var q=lookup.apply(id);
+        if(q==null) return false;
+        int raw=states.getInt(key(q));
+        return active(raw) || completed(raw) || (raw&TIMEOUT_LOCK)!=0
+            || pastAttempts!=null && pastAttempts.getBoolean(key(q));
     }
     boolean completed(NpcConfig.Quest q) {return completed(states.getInt(key(q)));}
     int state(NpcConfig.Quest q) { return active(states.getInt(key(q)))?1:completed(q)?2:0; }
@@ -82,6 +96,9 @@ final class QuestLogic {
             var data=progress.getCompound(key(q));
             if(data.hasUUID("PriorIssuer")) issuers.putUUID(key(q),data.getUUID("PriorIssuer"));
         } else {
+            // Preserve the first departure without keeping an active journal entry or its objectives.
+            if(pastAttempts==null) pastAttempts=new CompoundTag();
+            pastAttempts.putBoolean(key(q),true);
             states.remove(key(q));
             issuers.remove(key(q));
         }
@@ -99,6 +116,7 @@ final class QuestLogic {
             progress.put(key(q),data);
         }
         states.putInt(key(q),replay?3:1);
+        if(pastAttempts!=null) pastAttempts.remove(key(q));
         issuers.putUUID(key(q),profile);
         return true;
     }
