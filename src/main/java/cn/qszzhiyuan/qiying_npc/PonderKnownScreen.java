@@ -3,14 +3,23 @@ package cn.qszzhiyuan.qiying_npc;
 import static cn.qszzhiyuan.qiying_npc.NpcLang.tr;
 
 import cn.qszzhiyuan.qiying_npc.PonderTriggers.Rule;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import net.createmod.catnip.gui.ScreenOpener;
-import net.createmod.ponder.foundation.ui.PonderUI;
+import net.createmod.catnip.gui.UIRenderHelper;
+import net.createmod.catnip.gui.element.BoxElement;
+import net.createmod.ponder.enums.PonderGuiTextures;
 import net.createmod.ponder.foundation.PonderScene;
+import net.createmod.ponder.foundation.ui.PonderButton;
+import net.createmod.ponder.foundation.ui.PonderUI;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -22,9 +31,21 @@ import net.minecraft.world.item.Items;
 final class PonderKnownScreen extends PonderUI {
     private static final int LEFT_WIDTH = 170;
     private static final int MIN_PLAYER_WIDTH = 300;
-    private static final int ROW_TOP = 58;
-    private static final int ROW_HEIGHT = 43;
-    private static final int FOOTER_HEIGHT = 42;
+    private static final int MARGIN = 8;
+    private static final int LOGO_SIZE = 38;
+    private static final int ICON_SIZE = 28;
+    private static final int ICON_X = MARGIN + (LOGO_SIZE - ICON_SIZE) / 2;
+    private static final int TEXT_X = MARGIN + LOGO_SIZE + 4;
+    private static final int HEADER_Y = 36;
+    private static final int ROW_TOP = 66;
+    private static final int ROW_HEIGHT = 36;
+    private static final int FOOTER_HEIGHT = 55;
+    private static final int TEXT = UIRenderHelper.COLOR_TEXT.getFirst().getRGB();
+    private static final int MUTED = UIRenderHelper.COLOR_TEXT_DARKER.getFirst().getRGB();
+    private static final int ACCENT = UIRenderHelper.COLOR_TEXT_ACCENT.getFirst().getRGB();
+
+    private record Row(ItemStack icon, String title, String first, String second, boolean truncated) {}
+    private final Map<Integer, Row> rows = new HashMap<>();
     private final List<Rule> entries;
     private final int selected;
     private int scroll;
@@ -38,12 +59,11 @@ final class PonderKnownScreen extends PonderUI {
     }
 
     static Screen open(PonderTool.Panel panel) {
-        if (!PonderTool.available() || panel.rules().isEmpty()) return new PonderKnownEmptyScreen(panel.rules());
         for (int i = 0; i < panel.rules().size(); i++) {
             var scenes = PonderScenes.compile(panel.rules().get(i).scene());
             if (!scenes.isEmpty()) return new PonderKnownScreen(scenes, panel.rules(), i);
         }
-        return new PonderKnownEmptyScreen(panel.rules());
+        return new PonderKnownEmptyScreen(panel.rules().isEmpty());
     }
 
     private static String title(Rule rule) {
@@ -72,6 +92,7 @@ final class PonderKnownScreen extends PonderUI {
     }
 
     @Override protected void init() {
+        rows.clear();
         sidebar = Math.clamp(width / 4, 118, LEFT_WIDTH);
         // Ponder's transport controls have fixed spacing even in narrow windows.
         scale = Math.min(1f, (width - sidebar) / (float) MIN_PLAYER_WIDTH);
@@ -123,65 +144,134 @@ final class PonderKnownScreen extends PonderUI {
         Minecraft.getInstance().setScreen(next);
     }
 
-    private void drawButton(GuiGraphics g, int left, int top, int width, int height,
-                            String label, boolean selected, boolean hovered) {
-        int border = hovered || selected ? 0xff43221a : 0xff704421;
-        int upper = hovered ? 0xffa34d31 : selected ? 0xff376453 : 0xfff5d99b;
-        int lower = hovered ? 0xff702b23 : selected ? 0xff193e37 : 0xffd5a766;
-        g.fill(left + 2, top + 2, left + width - 1, top + height + 1, 0x6632180e);
-        g.fill(left + 2, top, left + width - 2, top + height, border);
-        g.fill(left, top + 2, left + width, top + height - 2, border);
-        g.fillGradient(left + 1, top + 1, left + width - 1, top + height - 1, upper, lower);
-        g.fill(left + 2, top + 1, left + width - 2, top + 2, selected || hovered ? RpgUi.BRASS : 0xffffebb8);
-        g.fill(left + 2, top + height - 3, left + width - 2, top + height - 1, 0x4d401713);
-        if (selected || hovered) {
-            g.fill(left + 5, top + 8, left + 7, top + height - 8, RpgUi.BRASS);
-            g.fill(left + width - 7, top + 8, left + width - 5, top + height - 8, RpgUi.BRASS);
-        }
-        RpgUi.center(g, label, left + width / 2, top + (height - 8) / 2,
-            selected || hovered ? RpgUi.IVORY : RpgUi.TEXT);
+    private Row layoutRow(int index) {
+        var rule = entries.get(index);
+        String title = title(rule);
+        int space = sidebar - TEXT_X - MARGIN;
+        var lines = font.getSplitter().splitLines(title, space, Style.EMPTY);
+        String first = lines.isEmpty() ? "" : lines.getFirst().getString();
+        String second = lines.size() > 1 ? lines.get(1).getString() : "";
+        if (lines.size() > 2)
+            second = font.plainSubstrByWidth(second, space - font.width("…")).stripTrailing() + "…";
+        return new Row(icon(rule), title, first, second, lines.size() > 2);
     }
 
-    private void drawEntry(GuiGraphics g, Rule rule, int top, int width, boolean active, boolean hovered) {
-        int height = ROW_HEIGHT - 4;
-        drawButton(g, 16, top, width - 32, height, "", active, hovered);
-        var stack = icon(rule);
-        if (!stack.isEmpty()) g.renderItem(stack, 26, top + (height - 16) / 2);
-        int left = 47, space = width - 26 - left;
-        int color = active || hovered ? RpgUi.IVORY : RpgUi.TEXT;
-        String label = title(rule);
-        String first = font.plainSubstrByWidth(label, space);
-        String rest = label.substring(first.length()).stripLeading();
-        g.drawString(font, first, left, top + (rest.isEmpty() ? 15 : 9), color, false);
-        if (!rest.isEmpty()) {
-            if (font.width(rest) > space) rest = font.plainSubstrByWidth(rest, space - font.width("…")) + "…";
-            g.drawString(font, rest, left, top + 21, color, false);
+    // Default BoxElement borders extend four pixels past the supplied bounds.
+    private static void iconBox(GuiGraphics g, int left, int top, boolean active, boolean hover) {
+        new BoxElement().withBackground(active ? BACKGROUND_IMPORTANT : BACKGROUND_TRANSPARENT)
+            .gradientBorder(hover ? PonderButton.COLOR_HOVER : active ? COLOR_HIGHLIGHT : PonderButton.COLOR_IDLE)
+            .at(left + 4, top + 4, 0).withBounds(ICON_SIZE - 8, ICON_SIZE - 8).render(g);
+    }
+
+    static void drawLogo(GuiGraphics g, int left, int top) {
+        new BoxElement().withBackground(BACKGROUND_FLAT).gradientBorder(COLOR_IDLE)
+            .at(left + 4, top + 4, 0).withBounds(LOGO_SIZE - 8, LOGO_SIZE - 8).render(g);
+        PonderGuiTextures.LOGO.render(g, left + 3, top + 3);
+    }
+
+    private static void drawLabel(GuiGraphics g, Font font, String text, int x, int y, int space, int color) {
+        float size = Math.min(1f, space / (float)Math.max(1, font.width(text)));
+        g.pose().pushPose();
+        g.pose().translate(x, y - Math.round(font.lineHeight * size / 2), 0);
+        g.pose().scale(size, size, 1);
+        g.drawString(font, text, 0, 0, color, false);
+        g.pose().popPose();
+    }
+
+    static void drawReturn(GuiGraphics g, Font font, int left, int top, int width, boolean hover) {
+        UIRenderHelper.streak(g, 0, left + ICON_SIZE, top + ICON_SIZE / 2, ICON_SIZE - 2, width - ICON_SIZE);
+        iconBox(g, left, top, false, hover);
+        PonderGuiTextures.ICON_PONDER_CLOSE.render(g, left + 6, top + 6);
+        drawLabel(g, font, tr("qiying.ponder.back_to_game"), left + ICON_SIZE + 9, top + ICON_SIZE / 2,
+            width - ICON_SIZE - 9, hover ? ACCENT : TEXT);
+    }
+
+    private void drawEntry(GuiGraphics g, int index, int top, boolean hover) {
+        var row = rows.computeIfAbsent(index, this::layoutRow);
+        boolean active = index == selected;
+        int centerY = top + ICON_SIZE / 2;
+        int length = sidebar - ICON_X - ICON_SIZE;
+        UIRenderHelper.streak(g, 0, ICON_X + ICON_SIZE, centerY, ICON_SIZE - 2, length);
+        if (active || hover) {
+            UIRenderHelper.streak(g, 0, ICON_X + ICON_SIZE, centerY, ICON_SIZE - 2, length,
+                active ? PonderButton.COLOR_IDLE.getFirst() : PonderButton.COLOR_IDLE.getSecond());
         }
+        if (active) PonderGuiTextures.ICON_PONDER_RIGHT.render(g, 0, centerY - 8);
+        iconBox(g, ICON_X, top, active, hover);
+        if (row.icon().isEmpty()) PonderGuiTextures.ICON_DISABLE.render(g, ICON_X + 6, centerY - 8);
+        else g.renderItem(row.icon(), ICON_X + 6, centerY - 8);
+        int color = hover ? 0xffffffff : active ? ACCENT : TEXT;
+        int y = centerY - font.lineHeight / 2 - (row.second().isEmpty() ? 0 : 6);
+        g.drawString(font, row.first(), TEXT_X, y, color, false);
+        if (!row.second().isEmpty()) g.drawString(font, row.second(), TEXT_X, y + 12, color, false);
+    }
+
+    private void drawFullTitle(GuiGraphics g, int index) {
+        var row = rows.get(index);
+        if (row == null || !row.truncated()) return;
+        int inset = MARGIN + 6;
+        int top = ROW_TOP + (index - scroll) * ROW_HEIGHT;
+        var lines = font.split(Component.literal(row.title()), sidebar - 2 * inset);
+        int lineHeight = font.lineHeight + 2;
+        int textHeight = lines.size() * lineHeight - 2;
+        int y = top + ICON_SIZE + 10;
+        if (y + textHeight + 6 > height - FOOTER_HEIGHT && top >= textHeight + 16)
+            y = top - textHeight - 10;
+        // Keep the label inside the index, clear of the scene and its floating controls.
+        g.pose().pushPose();
+        g.pose().translate(0, 0, 400);
+        new BoxElement().withBackground(BACKGROUND_FLAT).gradientBorder(PonderButton.COLOR_HOVER)
+            .at(inset - 2, y - 2, 0).withBounds(sidebar - 2 * inset + 4, textHeight + 4).render(g);
+        for (var line : lines) {
+            g.drawString(font, line, inset, y, TEXT, false);
+            y += lineHeight;
+        }
+        g.pose().popPose();
+    }
+
+    private int entryAt(double x, double y) {
+        if (x < MARGIN || x >= sidebar - MARGIN || y < ROW_TOP) return -1;
+        int offset = (int)(y - ROW_TOP);
+        int row = offset / ROW_HEIGHT;
+        if (row >= visibleRows() || offset % ROW_HEIGHT >= ICON_SIZE || scroll + row >= entries.size()) return -1;
+        return scroll + row;
+    }
+
+    private boolean overReturn(double x, double y) {
+        return x >= ICON_X && x < sidebar - MARGIN
+            && y >= height - FOOTER_HEIGHT && y < height - FOOTER_HEIGHT + ICON_SIZE;
     }
 
     private void drawIndex(GuiGraphics g, int mx, int my) {
-        int width = sidebar;
-        RpgUi.panel(g, 8, 8, width - 16, height - 16);
-        int rows = visibleRows();
-        drawButton(g, 16, 15, width - 32, 20, tr("key.qiying_npc.ponder"), true, false);
-        String count = entries.size() > rows ? (scroll + 1) + "–" + (scroll + rows) + " / " + entries.size()
+        g.fill(0, 0, sidebar, height, 0x99080812);
+        g.fillGradient(sidebar - 1, 0, sidebar, height, COLOR_IDLE.getFirst().getRGB(), COLOR_IDLE.getSecond().getRGB());
+        UIRenderHelper.streak(g, 0, MARGIN + LOGO_SIZE, HEADER_Y, LOGO_SIZE - 2, sidebar - MARGIN - LOGO_SIZE);
+        drawLogo(g, MARGIN, HEADER_Y - LOGO_SIZE / 2);
+        int visible = visibleRows();
+        String count = entries.size() > visible ? (scroll + 1) + "–" + (scroll + visible) + " / " + entries.size()
             : tr("qiying.ponder.unlocked_count", entries.size());
-        RpgUi.center(g, count, width / 2, 40, RpgUi.MUTED);
-        g.fill(20, 52, width - 20, 53, RpgUi.EDGE);
-        for (int i = 0; i < rows; i++) {
-            int index = scroll + i;
-            if (index >= entries.size()) break;
-            int top = ROW_TOP + i * ROW_HEIGHT;
-            boolean hovered = mx >= 16 && mx < width - 16 && my >= top && my < top + ROW_HEIGHT - 4;
-            drawEntry(g, entries.get(index), top, width, index == selected, hovered);
+        drawLabel(g, font, tr("key.qiying_npc.ponder"), TEXT_X, HEADER_Y - 7, sidebar - TEXT_X - MARGIN, TEXT);
+        drawLabel(g, font, count, TEXT_X, HEADER_Y + 7, sidebar - TEXT_X - MARGIN, MUTED);
+        int hovered = entryAt(mx, my);
+        for (int i = 0; i < visible && i + scroll < entries.size(); i++)
+            drawEntry(g, i + scroll, ROW_TOP + i * ROW_HEIGHT, hovered == i + scroll);
+        if (maxScroll() > 0) {
+            int track = visible * ROW_HEIGHT - (ROW_HEIGHT - ICON_SIZE);
+            int thumb = Math.max(8, track * visible / entries.size());
+            int y = ROW_TOP + (track - thumb) * scroll / maxScroll();
+            g.fill(sidebar - 4, ROW_TOP, sidebar - 2, ROW_TOP + track, 0x50000000);
+            g.fillGradient(sidebar - 4, y, sidebar - 2, y + thumb, ACCENT, MUTED);
         }
-        int bottom = height - FOOTER_HEIGHT;
-        g.fill(20, bottom - 1, width - 20, bottom, RpgUi.EDGE);
-        boolean closeHover = mx >= 16 && mx < width - 16 && my >= bottom + 6 && my < bottom + 28;
-        drawButton(g, 16, bottom + 6, width - 32, 22, tr("qiying.ponder.back_to_game"), false, closeHover);
+        drawReturn(g, font, ICON_X, height - FOOTER_HEIGHT, sidebar - MARGIN - ICON_X, overReturn(mx, my));
+        if (hovered >= 0) drawFullTitle(g, hovered);
     }
 
+    // Screen normally blurs during the player's clipped render pass. Blur the
+    // world once before clipping so it continues behind the translucent index.
+    @Override protected void renderBlurredBackground(float partialTick) {}
+
     @Override public void render(GuiGraphics g, int mx, int my, float partialTick) {
+        if (!isCurrentlyRenderingPreviousScreen()) super.renderBlurredBackground(partialTick);
         g.enableScissor(sidebar, 0, width, height);
         g.pose().pushPose();
         try {
@@ -198,17 +288,8 @@ final class PonderKnownScreen extends PonderUI {
 
     @Override public boolean mouseClicked(double mx, double my, int button) {
         if (mx < sidebar) {
-            int bottom = height - FOOTER_HEIGHT;
-            if (mx >= 16 && mx < sidebar - 16 && my >= bottom + 6 && my < bottom + 28) {
-                onClose();
-                return true;
-            }
-            if (mx >= 16 && mx < sidebar - 16 && my >= ROW_TOP && my < ROW_TOP + visibleRows() * ROW_HEIGHT
-                && (my - ROW_TOP) % ROW_HEIGHT < ROW_HEIGHT - 4) {
-                int index = scroll + (int) ((my - ROW_TOP) / ROW_HEIGHT);
-                if (index < entries.size()) select(index);
-                return true;
-            }
+            if (overReturn(mx, my)) onClose();
+            else select(entryAt(mx, my));
             return true;
         }
         return super.mouseClicked((mx - sidebar) / scale, my / scale, button);
@@ -224,7 +305,7 @@ final class PonderKnownScreen extends PonderUI {
 
     @Override public boolean mouseScrolled(double mx, double my, double dx, double dy) {
         if (mx < sidebar) {
-            scroll = Math.clamp(scroll + (dy < 0 ? 1 : -1), 0, maxScroll());
+            scroll = Math.clamp(scroll - (int)Math.signum(dy), 0, maxScroll());
             return true;
         }
         return super.mouseScrolled((mx - sidebar) / scale, my / scale, dx, dy);

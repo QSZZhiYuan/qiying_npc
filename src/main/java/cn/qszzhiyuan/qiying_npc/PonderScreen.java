@@ -42,7 +42,9 @@ final class PonderScreen extends ToolScreen {
                 var panel = NpcConfig.JSON.fromJson(parts.toString(), PonderTool.Panel.class);
                 parts.setLength(0);
                 knownList = true;
-                Minecraft.getInstance().setScreen(PonderKnownScreen.open(panel));
+                // Check before loading PonderKnownScreen, whose superclass is optional.
+                Minecraft.getInstance().setScreen(PonderTool.available() ? PonderKnownScreen.open(panel)
+                    : new PonderKnownEmptyScreen(panel.rules().isEmpty()));
             }
             case "ponderPrompt" -> {
                 pending = NpcConfig.JSON.fromJson(data, PonderPlayback.Request.class);

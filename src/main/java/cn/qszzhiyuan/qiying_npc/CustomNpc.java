@@ -79,7 +79,7 @@ public final class CustomNpc extends PathfinderMob implements GeoEntity, Merchan
     boolean protectedFrom(Player p) {
         return !visibleTo(p) || (entityData.get(PROTECTION)&7)!=0;
     }
-    private boolean ignorePush(Entity other) {
+    boolean ignorePush(Entity other) {
         if(!visibleHere() || (entityData.get(PROTECTION)&16)!=0) return true;
         if(other instanceof Player p && (!visibleTo(p) || (entityData.get(PROTECTION)&32)!=0)) return true;
         return other instanceof CustomNpc n && (n.isRouteSource() || !java.util.Objects.equals(n.owner(),owner()));

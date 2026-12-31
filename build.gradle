@@ -26,6 +26,7 @@ def motionApis = tasks.register('extractMotionApis', Sync) {
 }
 dependencies {
     implementation 'maven.modrinth:geckolib:k7D9pAsm'
+    compileOnly 'maven.modrinth:carry-on:2Zp8DMwR' // 2.2.8, NeoForge 1.21.1
     motionMods 'maven.modrinth:create:UjX6dr61' // 6.0.10
     motionMods 'maven.modrinth:sable:fg9dTRz9'  // 2.0.6
     compileOnly files(configurations.motionMods)

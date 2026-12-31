@@ -17,6 +17,7 @@ import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.context.UseOnContext;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
@@ -58,6 +59,9 @@ public final class QiyingNpc {
         modBus.addListener((EntityAttributeCreationEvent e) -> e.put(NPC.get(), CustomNpc.attributes().build()));
         modBus.addListener((BuildCreativeModeTabContentsEvent e) -> { if (e.getTabKey().equals(CreativeModeTabs.TOOLS_AND_UTILITIES)) {e.accept(EDITOR);e.accept(ROUTER);e.accept(GUIDE);e.accept(PONDER);e.accept(COPY);e.accept(RIDER);e.accept(DISGUISE);} });
         modBus.addListener(NpcNetwork::register);
+        if (ModList.get().isLoaded("carryon")) {
+            CarryOnCompat.register();
+        }
         NeoForge.EVENT_BUS.addListener(BlockDisguises::watch);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST,RidingTool::interact);
         NeoForge.EVENT_BUS.addListener(QuestCommands::register);
